@@ -16,7 +16,7 @@
   <header class="lesson-hero">
     <p class="eyebrow">Reference · Cheat sheet</p>
     <h1>kubectl and kind Cheat Sheet</h1>
-    <p class="lede">The commands, fields, and Pod states from Stage 1 on one page.</p>
+    <p class="lede">The commands, fields, and Pod states from Stage 1, plus the node commands and ports from Cluster Internals, on one page.</p>
   </header>
 
   <section class="lesson-section" id="lab">
@@ -86,6 +86,37 @@
       livenessProbe:  {httpGet: {path: /healthz, port: http}}
       resources: {requests: {cpu: 50m, memory: 64Mi}, limits: {memory: 128Mi}}
       securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}</code></pre>
+  </section>
+  <section class="lesson-section" id="internals">
+    <h2>Cluster internals</h2>
+    <div class="scroll"><table><thead><tr><th>Task</th><th>Command</th></tr></thead><tbody>
+      <tr><td>Start the lab's VM</td><td><code>colima start --profile internals --cpus 4 --memory 6 --disk 40 --vm-type vz --activate=false --template=false</code></td></tr>
+      <tr><td>Load the lab's settings (every terminal)</td><td><code>source work/i00-lab1/internals.env</code></td></tr>
+      <tr><td>Shell on a node</td><td><code>docker exec -it internals-control-plane bash</code> · <code>docker exec -it internals-worker bash</code></td></tr>
+      <tr><td>What's listening, and which process</td><td><code>ss -tlnp</code></td></tr>
+      <tr><td>Process tree</td><td><code>ps -eo pid,ppid,comm</code></td></tr>
+      <tr><td>Control-plane files (static Pods)</td><td><code>ls /etc/kubernetes/manifests</code></td></tr>
+      <tr><td>API server health in detail</td><td><code>kubectl get --raw '/readyz?verbose'</code></td></tr>
+      <tr><td>Leaders and node heartbeats</td><td><code>kubectl -n kube-system get lease</code> · <code>kubectl -n kube-node-lease get lease</code></td></tr>
+      <tr><td>Certificate expiry</td><td><code>kubeadm certs check-expiration</code> on the control-plane node</td></tr>
+      <tr><td>Containers without the API server</td><td><code>crictl ps</code> · <code>crictl logs ID</code> · <code>crictl inspect ID</code></td></tr>
+      <tr><td>A container's PID on the node</td><td><code>crictl inspect ID | jq .info.pid</code></td></tr>
+      <tr><td>Node tools on a Pod's network</td><td><code>nsenter -t PID -n ip addr</code></td></tr>
+      <tr><td>A process's namespaces</td><td><code>lsns -p PID</code></td></tr>
+      <tr><td>Node service logs</td><td><code>journalctl -u kubelet</code> · <code>journalctl -u containerd</code></td></tr>
+    </tbody></table></div>
+    <h3 id="ports">Common ports</h3>
+    <div class="scroll"><table><thead><tr><th>Port</th><th>Component</th></tr></thead><tbody>
+      <tr><td>6443</td><td>kube-apiserver</td></tr>
+      <tr><td>2379, 2380</td><td>etcd: clients, other members</td></tr>
+      <tr><td>10250</td><td>kubelet API (logs, exec, metrics)</td></tr>
+      <tr><td>10248</td><td>kubelet health, local only</td></tr>
+      <tr><td>10256</td><td>kube-proxy health</td></tr>
+      <tr><td>10257</td><td>kube-controller-manager, local only</td></tr>
+      <tr><td>10259</td><td>kube-scheduler, local only</td></tr>
+      <tr><td>53</td><td>CoreDNS, inside the cluster</td></tr>
+      <tr><td>30000–32767</td><td>NodePort Services</td></tr>
+    </tbody></table></div>
   </section>
 </main>
 </body>

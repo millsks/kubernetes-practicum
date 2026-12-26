@@ -150,4 +150,56 @@
     ui.controls.prepend(api.label("replicas", rep), api.label("maxSurge", sur), api.label("maxUnavailable", una));
     reload();
   });
+
+  /* ---------------- blackout: switch components off and see which jobs still get done ---------------- */
+  const PARTS = [
+    ["etcd", "etcd"], ["api", "API server"], ["cm", "controller manager"], ["sched", "scheduler"],
+    ["kubelet", "kubelet (worker)"], ["runtime", "containerd (worker)"], ["proxy", "kube-proxy"], ["dns", "CoreDNS"],
+  ];
+  const JOBS = [
+    ["Containers that are already running keep running", [], "Running containers are ordinary Linux processes. No Kubernetes component sits between them and the kernel."],
+    ["Traffic to an existing Service IP reaches its Pods", [], "The forwarding rules live in each node's kernel, so they stay in place without the process that wrote them."],
+    ["kubectl get and kubectl apply work", ["etcd", "api"], "Every read and write goes through the API server, which keeps its data in etcd."],
+    ["A new Deployment gets Pod objects", ["etcd", "api", "cm"], "The Deployment and ReplicaSet controllers create the Pod objects."],
+    ["A new Pod is given a node", ["etcd", "api", "sched"], "Only the scheduler assigns nodes to ordinary Pods."],
+    ["A Pod newly assigned to the worker starts", ["etcd", "api", "kubelet", "runtime"], "The kubelet learns about the Pod from the API server and asks containerd to run it."],
+    ["A container that crashes on the worker is restarted", ["kubelet", "runtime"], "The kubelet already knows which Pods it runs, so it can restart containers without the control plane."],
+    ["A changed set of Pods reaches the Service rules", ["etcd", "api", "cm", "proxy"], "The EndpointSlice controller records the new addresses and kube-proxy rewrites the rules."],
+    ["Pods can look up a Service by name", ["dns"], "CoreDNS answers from its in-memory copy, even while the API server is away."],
+  ];
+
+  registerViz("blackout", (el, config, api) => {
+    const { h } = api;
+    const ui = api.shell(el, { title: "Switch a component off. What still works?", kind: "Blackout" });
+    const off = new Set();
+    const switches = PARTS.map(([id, name]) => {
+      const b = h("button", { class: "btn small", type: "button", "aria-pressed": "false" });
+      b.addEventListener("click", () => { if (off.has(id)) off.delete(id); else off.add(id); draw(); });
+      return { id, name, b };
+    });
+    const list = h("div", { style: "display:flex;flex-direction:column;gap:6px" });
+    ui.stage.append(list);
+    ui.setLegend([["still works", "var(--ok)"], ["stops", "var(--bad)"]]);
+    ui.root.insertBefore(ui.controls, ui.stage);
+    ui.controls.append(...switches.map((x) => x.b), api.button("All on", () => { off.clear(); draw(); }));
+    function draw() {
+      for (const x of switches) {
+        const down = off.has(x.id);
+        x.b.textContent = `${down ? "✕" : "●"} ${x.name}`;
+        x.b.setAttribute("aria-pressed", String(down));
+        x.b.style.borderColor = down ? "var(--bad)" : "";
+        x.b.style.color = down ? "var(--bad)" : "";
+      }
+      list.replaceChildren(...JOBS.map(([job, needs, why]) => {
+        const missing = PARTS.filter(([id]) => needs.includes(id) && off.has(id)).map(([, name]) => name);
+        const ok = missing.length === 0;
+        return h("div", { style: `border-left:4px solid var(${ok ? "--ok" : "--bad"});padding:4px 10px;background:var(--bg-elev)` },
+          h("strong", { text: `${ok ? "✓" : "✕"} ${job}` }),
+          h("div", { style: "font-size:0.82rem;color:var(--fg-muted)", text: ok ? why : `Stops: needs ${missing.join(", ")}. ${why}` }));
+      }));
+      const broken = JOBS.filter(([, needs]) => needs.some((n) => off.has(n))).length;
+      ui.setLog(off.size ? `${off.size} off: ${broken} of ${JOBS.length} jobs stop.` : "Everything is on. Predict what stops before you click.");
+    }
+    draw();
+  });
 })();

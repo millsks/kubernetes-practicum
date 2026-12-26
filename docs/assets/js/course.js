@@ -193,7 +193,7 @@
       }));
       const ul = h("ul");
       for (const m of items) {
-        const label = m.id.startsWith("m") ? m.id.slice(1) : m.id === "capstone" ? "★" : "P" + m.id.slice(1);
+        const label = m.id.startsWith("m") ? m.id.slice(1) : m.id.startsWith("i") ? m.id.toUpperCase() : m.id === "capstone" ? "★" : "P" + m.id.slice(1);
         ul.append(h("li", {}, h("a", {
           href: ROOT + m.href, class: m.id === PAGE_ID || m.href.endsWith(here) ? "current" : "",
           html: `<span class="mid">${esc(label)}</span><span>${esc(m.title.replace(/^Project \d+: /, ""))}</span>${isDone(m.id) ? '<span class="done">✓</span>' : ""}`,

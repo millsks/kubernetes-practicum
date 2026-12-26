@@ -1,0 +1,3 @@
+id = "i02-lab1"
+title = "A hardened container, no Kubernetes"
+module = "i02"

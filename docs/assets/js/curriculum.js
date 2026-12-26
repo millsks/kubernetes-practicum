@@ -51,6 +51,37 @@ window.CURRICULUM = {
         }
       ],
       "projects": []
+    },
+    {
+      "id": "internals1",
+      "number": "I1",
+      "title": "Cluster Internals · See the parts",
+      "level": "Internals 1 · Novice",
+      "summary": "A clean lab of its own, then every component of a real cluster found, probed, and switched off, and a container built by hand from kernel features.",
+      "modules": [
+        {
+          "id": "i00",
+          "title": "A Clean Lab",
+          "href": "modules/i00-a-clean-lab.html",
+          "minutes": 45,
+          "summary": "A dedicated Colima profile, Docker context, and kubeconfig, and a two-node cluster you can break and delete freely."
+        },
+        {
+          "id": "i01",
+          "title": "Map the Cluster",
+          "href": "modules/i01-map-the-cluster.html",
+          "minutes": 150,
+          "summary": "Processes, ports, files, and certificates of every component, who starts whom, and what still works when each one stops."
+        },
+        {
+          "id": "i02",
+          "title": "Containers Without Kubernetes",
+          "href": "modules/i02-containers-without-kubernetes.html",
+          "minutes": 150,
+          "summary": "Namespaces, a root filesystem, and cgroups by hand, then runc, containerd, shims, and the pause container behind a real Pod."
+        }
+      ],
+      "projects": []
     }
   ],
   "reference": [

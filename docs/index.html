@@ -24,6 +24,7 @@
     <div class="btn-row">
       <a class="btn primary" href="modules/m00-mac-lab.html">Start with Module 00 →</a>
       <a class="btn" href="modules/m03-deployments-and-workloads.html">Jump to Deployments</a>
+      <a class="btn" href="modules/i00-a-clean-lab.html">Start Cluster Internals</a>
       <a class="btn" href="reference/roadmap.html">See the roadmap</a>
     </div>
   </header>
@@ -51,12 +52,18 @@
     </div>
     <pre class="mermaid">
 flowchart LR
+  I[Cluster Internals · its own track, novice to pro]
   O[0 · Your Mac lab] --> S1[Stage 1 · Foundations] --> S2[Stage 2 · Networking and state] --> S3[Stage 3 · Packaging and scaling] --> S4[Stage 4 · Production] --> C[Capstone · GitOps platform]
     </pre>
     <aside class="callout note">
       <p><strong>Stage 1 is available now:</strong> your Mac lab, how Kubernetes thinks, Pods, and Deployments.
         Networking, Helm, autoscaling, security, observability, GitOps with Argo CD, and the capstone follow on the
         <a href="reference/roadmap.html">roadmap</a>.</p>
+    </aside>
+    <aside class="callout note">
+      <p><strong>New: Cluster Internals.</strong> A separate novice-to-pro track on the components themselves and how
+        they work together. It starts from a clean Mac with its own Colima profile and cluster:
+        <a href="modules/i00-a-clean-lab.html">begin with I00</a>.</p>
     </aside>
     <aside class="callout pixi">
       <p>All local work uses <a href="https://pixi.sh">Pixi</a>. From the repository root: <code>pixi install</code>
