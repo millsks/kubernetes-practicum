@@ -1,0 +1,472 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>I02 · Containers Without Kubernetes · Kubernetes Practicum</title>
+<link rel="stylesheet" href="../assets/css/course.css">
+<script src="../assets/js/curriculum.js"></script>
+<script src="../assets/js/kubelab-src.js"></script>
+<script src="../assets/js/viz.js" defer></script>
+<script src="../assets/js/viz-k8s.js" defer></script>
+<script src="../assets/js/course.js" defer></script>
+</head>
+<body data-root="../" data-module="i02">
+<main class="lesson">
+  <header class="lesson-hero">
+    <p class="eyebrow">Cluster Internals · Level 1 Novice · I02</p>
+    <h1>Containers Without Kubernetes</h1>
+    <p class="lede">The kubelet's whole job ends in one act: starting a process in a box. In this module you build that box by hand from kernel features, then watch containerd and runc build the same one for a real Pod.</p>
+    <div class="lesson-meta"><span>⏱ ~2.5 hours</span><span>Prerequisites: <a href="i01-map-the-cluster.html">I01 Map the Cluster</a></span></div>
+    <ul class="objectives">
+      <li>Build a working container with <code>unshare</code>, a folder, and a cgroup</li>
+      <li>Explain what namespaces and cgroups each do</li>
+      <li>Run a container from an OCI bundle with <code>runc</code></li>
+      <li>Trace a real Pod through kubelet, containerd, shim, and runc</li>
+      <li>Explain why a Pod keeps its IP when its container restarts</li>
+      <li>Turn CPU and memory limits into the values the kernel sees</li>
+    </ul>
+  </header>
+
+  <section class="lesson-section" id="idea">
+    <h2>There is no such thing as a container</h2>
+    <p>Search the Linux kernel's source for "container" and you won't find a feature by that name. What you call a
+      container is an <strong>ordinary process</strong> that was started with three kernel features switched on:</p>
+    <div class="card-grid">
+      <div class="card"><h4>Namespaces</h4><p>Limit what it can <strong>see</strong>: its own process list, hostname, network, and mounts.</p></div>
+      <div class="card"><h4>A root filesystem</h4><p>Decides which <strong>files</strong> it has: an image, unpacked into a folder.</p></div>
+      <div class="card"><h4>Cgroups</h4><p>Limit what it can <strong>use</strong>: CPU, memory, and number of processes.</p></div>
+    </div>
+    <p>In this module you switch them on one at a time, by hand, on the worker node. Then you'll look at a real Pod and
+      recognise every piece.</p>
+    <aside class="callout note" data-title="Before you start"><p>Load your variables with
+      <code>source work/i00-lab1/internals.env</code>. Blocks labelled <strong>Worker</strong> run in a shell you open
+      with <code>docker exec -it internals-worker bash</code>. Yes, that node is itself a container. The kernel features
+      work the same way one level down.</p></aside>
+  </section>
+
+  <section class="lesson-section" id="namespaces">
+    <h2>Step 1: change what a process sees</h2>
+    <p>A <strong>namespace</strong> gives a process its own private copy of one kind of system resource. The
+      <code>unshare</code> command starts a program in new namespaces. Try the simplest one, the hostname:</p>
+    <pre data-label="Worker"><code class="language-bash">hostname
+unshare --uts bash
+hostname handmade
+hostname
+exit
+hostname</code></pre>
+    <p><code>--uts</code> asks for a new hostname namespace (UTS is a historical name). Inside it you're called
+      <code>handmade</code>. After <code>exit</code> the node still has its old name, because you only changed your
+      private copy.</p>
+    <p>The kernel shows namespaces as numbered files. Two processes share a namespace when the numbers match:</p>
+    <pre data-label="Worker"><code class="language-bash">readlink /proc/self/ns/uts
+unshare --uts readlink /proc/self/ns/uts
+unshare --net ip link</code></pre>
+    <p><code>/proc/self</code> is a folder describing the process that reads it, and <code>readlink</code> prints where a
+      link points. The first two numbers differ. The last command shows what a brand-new network looks like: one
+      loopback interface, switched off, and nothing else. A new network namespace can't reach anything until
+      something connects it. In a cluster, that's the CNI plugin's job.</p>
+    <div class="scroll"><table>
+      <thead><tr><th>Namespace</th><th>Private copy of</th><th><code>unshare</code> option</th></tr></thead>
+      <tbody>
+        <tr><td>pid</td><td>Process IDs: the first process inside becomes PID 1</td><td><code>--pid --fork</code></td></tr>
+        <tr><td>mnt</td><td>Mounted filesystems</td><td><code>--mount</code></td></tr>
+        <tr><td>net</td><td>Interfaces, IP addresses, routes, ports</td><td><code>--net</code></td></tr>
+        <tr><td>uts</td><td>Hostname</td><td><code>--uts</code></td></tr>
+        <tr><td>ipc</td><td>Shared memory and message queues</td><td><code>--ipc</code></td></tr>
+        <tr><td>user</td><td>User and group IDs</td><td><code>--user</code></td></tr>
+        <tr><td>cgroup</td><td>The view of the cgroup tree</td><td><code>--cgroup</code></td></tr>
+      </tbody>
+    </table></div>
+  </section>
+
+  <section class="lesson-section" id="rootfs">
+    <h2>Step 2: give it its own files</h2>
+    <p>An image is a set of files plus some settings. Copy the files of a small one onto the worker:</p>
+    <pre data-label="Mac"><code class="language-bash">docker exec internals-worker mkdir -p /root/handmade/rootfs
+docker create --name rootfs busybox:1.36
+docker export rootfs | docker exec -i internals-worker tar -x -C /root/handmade/rootfs
+docker rm rootfs
+docker exec internals-worker ls /root/handmade/rootfs</code></pre>
+    <div class="scroll"><table>
+      <thead><tr><th>Command</th><th>What it does</th></tr></thead>
+      <tbody>
+        <tr><td><code>docker create</code></td><td>Prepares a container from an image without starting it</td></tr>
+        <tr><td><code>docker export</code></td><td>Writes that container's files out as one tar archive</td></tr>
+        <tr><td><code>tar -x -C DIR</code></td><td>Unpacks the archive into <code>DIR</code>. <code>docker exec -i</code> lets it read what <code>|</code> sends</td></tr>
+      </tbody>
+    </table></div>
+    <p>You now have a folder with its own <code>bin</code>, <code>etc</code>, and <code>usr</code>: a root filesystem,
+      or <strong>rootfs</strong>. Put both steps together:</p>
+    <pre data-label="Worker"><code class="language-bash">unshare --pid --fork --mount --uts --ipc --net chroot /root/handmade/rootfs /bin/sh</code></pre>
+    <p><code>chroot DIR PROGRAM</code> runs a program that treats <code>DIR</code> as <code>/</code>. Your prompt changes to
+      <code>#</code>. Look around:</p>
+    <pre data-label="Inside your container"><code class="language-bash">mount -t proc proc /proc
+hostname handmade
+ps
+ls /
+ip addr</code></pre>
+    <p><code>ps</code> reads <code>/proc</code>, so the first line gives this process list its own copy. The result: your
+      shell is <strong>PID 1</strong>, it sees only itself, and the node's files are out of sight. You just built a
+      container. Leave it open, and find it from the outside in a second worker shell:</p>
+    <pre data-label="Worker (second shell)"><code class="language-bash">ps -eo pid,ppid,args | grep '[/]bin/sh'
+lsns --type pid</code></pre>
+    <p><code>lsns</code> lists namespaces. From the node, your container is a plain process with a plain PID. Both views
+      are true at once: PID 1 inside, something like 1994 outside. Type <code>exit</code> in the first shell when
+      you're done.</p>
+    <aside class="callout warn"><p>Real runtimes use <code>pivot_root</code> instead of <code>chroot</code>, because a
+      privileged process can escape a <code>chroot</code>. They also drop privileges, which you haven't done yet. This
+      version is for learning, not for isolation.</p></aside>
+  </section>
+
+  <section class="lesson-section" id="cgroups">
+    <h2>Step 3: limit what it can use</h2>
+    <p>Your container can still eat all the memory on the node. <strong>Cgroups</strong> (control groups) fix that. A
+      cgroup is a folder under <code>/sys/fs/cgroup</code>. You make the folder, the kernel fills it with control files,
+      and you write limits into them:</p>
+    <pre data-label="Worker"><code class="language-bash">mkdir /sys/fs/cgroup/byhand
+echo 67108864 &gt; /sys/fs/cgroup/byhand/memory.max
+bash
+echo $$ &gt; /sys/fs/cgroup/byhand/cgroup.procs
+tail /dev/zero</code></pre>
+    <div class="scroll"><table>
+      <thead><tr><th>Line</th><th>What it does</th></tr></thead>
+      <tbody>
+        <tr><td><code>memory.max</code></td><td>Sets the limit: 67108864 bytes is 64 MiB</td></tr>
+        <tr><td><code>bash</code></td><td>Starts a second shell, so that only it gets limited</td></tr>
+        <tr><td><code>echo $$ &gt; cgroup.procs</code></td><td><code>$$</code> is the shell's own PID. Writing it here moves the shell, and everything it starts, into the group</td></tr>
+        <tr><td><code>tail /dev/zero</code></td><td>Reads an endless stream with no line breaks, so it keeps using more memory</td></tr>
+      </tbody>
+    </table></div>
+    <p>If <code>memory.max</code> doesn't exist, the memory controller isn't switched on for new groups. Run
+      <code>echo +memory &gt; /sys/fs/cgroup/cgroup.subtree_control</code>, then try again.</p>
+    <p>The kernel prints <code>Killed</code>. Check the evidence, then tidy up:</p>
+    <pre data-label="Worker"><code class="language-bash">grep oom_kill /sys/fs/cgroup/byhand/memory.events
+exit
+rmdir /sys/fs/cgroup/byhand</code></pre>
+    <p>That's <strong>OOMKilled</strong>. When Kubernetes shows that reason with exit code 137, this is what happened:
+      the kernel sent signal 9, and 128 + 9 = 137.</p>
+    <h3>From Pod YAML to kernel files</h3>
+    <div class="scroll"><table>
+      <thead><tr><th>In the Pod spec</th><th>Cgroup file</th><th>Value written</th></tr></thead>
+      <tbody>
+        <tr><td><code>limits.memory: 64Mi</code></td><td><code>memory.max</code></td><td><code>67108864</code></td></tr>
+        <tr><td><code>limits.cpu: 500m</code></td><td><code>cpu.max</code></td><td><code>50000 100000</code>: 50 ms of CPU time in every 100 ms</td></tr>
+        <tr><td><code>requests.cpu</code></td><td><code>cpu.weight</code></td><td>A relative share, used only when CPUs are busy</td></tr>
+      </tbody>
+    </table></div>
+    <p>So a CPU limit makes a process <em>wait</em>, and a memory limit makes it <em>die</em>.</p>
+    <div class="runnable" data-predict data-title="Predict: what's written to cpu.max?">
+<textarea>
+import kubelab
+
+def cpu_max(limit, period=100_000):
+    return f"{int(kubelab.parse_cpu(limit) * period)} {period}"
+
+print(cpu_max("250m"))
+print(cpu_max("2"))
+</textarea>
+    </div>
+  </section>
+
+  <section class="lesson-section" id="runc">
+    <h2>Step 4: let runc do it</h2>
+    <p><strong>runc</strong> does everything you just did, from one description file. The file format is a standard from
+      the Open Container Initiative (OCI), so any tool that writes it can use any runtime that reads it. A folder with
+      a <code>rootfs</code> and a <code>config.json</code> is called a <strong>bundle</strong>:</p>
+    <pre data-label="Worker"><code class="language-bash">cd /root/handmade
+runc spec
+jq '.linux.namespaces, .process.args, .root' config.json
+runc run demo</code></pre>
+    <p><code>runc spec</code> writes a starter <code>config.json</code>, and <code>jq</code> prints parts of a JSON file. You'll
+      recognise the namespaces list. <code>runc run demo</code> starts a container called <code>demo</code> and puts you in
+      a shell inside it. In a second worker shell, <code>runc list</code> shows its PID on the node. Type
+      <code>exit</code> to stop it.</p>
+    <p>The starter file is already safer than your handmade version. It makes the root filesystem read-only, drops most
+      <strong>capabilities</strong> (slices of root's power), and sets <code>noNewPrivileges</code> so that nothing inside
+      can gain more. In the lab you tighten it further.</p>
+  </section>
+
+  <section class="lesson-section" id="chain">
+    <h2>Step 5: the chain in a real cluster</h2>
+    <p>Nobody writes <code>config.json</code> by hand in production. Kubernetes gets there in four handovers:</p>
+    <pre class="mermaid">
+sequenceDiagram
+  participant K as kubelet
+  participant C as containerd
+  participant S as containerd-shim
+  participant R as runc
+  participant P as your process
+  K->>C: CRI: RunPodSandbox
+  C->>S: start one shim for the Pod
+  S->>R: create the pause container
+  K->>C: CRI: CreateContainer, StartContainer
+  C->>C: unpack image, write config.json
+  C->>S: create and start
+  S->>R: runc create, runc start
+  R->>P: namespaces, cgroup, rootfs, run
+  Note over R: runc exits
+  Note over S,P: shim stays as the parent
+    </pre>
+    <div class="scroll"><table>
+      <thead><tr><th>Layer</th><th>Its job</th><th>Lives for</th></tr></thead>
+      <tbody>
+        <tr><td><strong>kubelet</strong></td><td>Knows about Pods. Asks for sandboxes and containers through <strong>CRI</strong>, the Container Runtime Interface</td><td>As long as the node</td></tr>
+        <tr><td><strong>containerd</strong></td><td>Pulls and unpacks images, writes the bundle, tracks containers</td><td>As long as the node</td></tr>
+        <tr><td><strong>shim</strong></td><td>Parent of the Pod's processes: holds their output and collects their exit codes</td><td>As long as the Pod</td></tr>
+        <tr><td><strong>runc</strong></td><td>Sets up the kernel features, starts the process, and leaves</td><td>Milliseconds</td></tr>
+      </tbody>
+    </table></div>
+    <p>See it happen. Create a Pod from your Mac:</p>
+    <pre data-label="Mac"><code class="language-bash">kubectl run traced --image=busybox:1.36 -- sleep 3600
+kubectl wait --for=condition=Ready pod/traced --timeout=60s</code></pre>
+    <p>It lands on the worker, because the control-plane node refuses ordinary Pods. On the worker, save the container's
+      ID and PID in variables, then follow the chain:</p>
+    <pre data-label="Worker"><code class="language-bash">ID=$(crictl ps --name traced -q)
+PID=$(crictl inspect $ID | jq .info.pid)
+SHIM=$(ps -o ppid= -p $PID | tr -d ' ')
+ps -o pid,ppid,args -p $PID
+ps -o pid,ppid,args -p $SHIM
+pgrep -a -P $SHIM</code></pre>
+    <div class="scroll"><table>
+      <thead><tr><th>Command</th><th>What it does</th></tr></thead>
+      <tbody>
+        <tr><td><code>crictl ps --name traced -q</code></td><td>Prints only the ID of the matching container</td></tr>
+        <tr><td><code>crictl inspect ID</code></td><td>Prints everything the runtime knows about it, as JSON</td></tr>
+        <tr><td><code>ps -o ppid= -p PID</code></td><td>Prints a process's parent, without a header. <code>tr -d ' '</code> removes the padding</td></tr>
+        <tr><td><code>pgrep -a -P PID</code></td><td>Lists that process's children, with their commands</td></tr>
+      </tbody>
+    </table></div>
+    <p>Your <code>sleep</code> has a shim for a parent, and that shim has <strong>two</strong> children. The other one is
+      called <code>/pause</code>.</p>
+    <p>Now read the bundle that containerd wrote:</p>
+    <pre data-label="Worker"><code class="language-bash">BUNDLE=/run/containerd/io.containerd.runtime.v2.task/k8s.io/$ID
+ls $BUNDLE
+jq -c '.process.args, .linux.namespaces' $BUNDLE/config.json</code></pre>
+    <p>It's the same file format you ran by hand a few minutes ago.</p>
+  </section>
+
+  <section class="lesson-section" id="pause">
+    <h2>What a Pod really is</h2>
+    <p>Look closely at the namespaces in that last output:</p>
+    <pre><code class="language-json">[{"type":"pid"},
+ {"type":"ipc","path":"/proc/1412/ns/ipc"},
+ {"type":"uts","path":"/proc/1412/ns/uts"},
+ {"type":"mount"},
+ {"type":"network","path":"/proc/1412/ns/net"}]</code></pre>
+    <p>An entry with no path means "make a new one". An entry <strong>with</strong> a path means "join this existing one".
+      Process 1412 is <code>/pause</code>. So:</p>
+    <div class="scroll"><table>
+      <thead><tr><th>Shared by the whole Pod</th><th>Private to each container</th></tr></thead>
+      <tbody>
+        <tr><td>Network: one IP address, one set of ports, <code>localhost</code> works between containers</td><td>Files (mount namespace)</td></tr>
+        <tr><td>IPC and hostname</td><td>Process list (PID namespace), unless you set <code>shareProcessNamespace</code></td></tr>
+      </tbody>
+    </table></div>
+    <p>A <strong>Pod is a set of namespaces that several containers join</strong>. The pause container's only job is to
+      hold them open. When your app crashes and restarts, pause is still there, so the Pod keeps its IP address.</p>
+    <p>Check both claims from the node. <code>nsenter</code> runs a command inside another process's namespaces:</p>
+    <pre data-label="Worker"><code class="language-bash">lsns -p $PID
+nsenter -t $PID -n ip -4 addr show eth0
+nsenter -t $PID -p -m ps</code></pre>
+    <p><code>-t</code> picks the target process, <code>-n</code> enters its network, and <code>-p -m</code> its process list and
+      mounts. The address matches <code>kubectl get pod traced -o wide</code>. This is also a real debugging trick: with
+      <code>-n</code> alone you can use the <em>node's</em> tools on the Pod's network, even when the image has none.</p>
+  </section>
+
+  <section class="lesson-section" id="break-it">
+    <h2>Break the chain</h2>
+    <h3>Experiment 1: kill the process</h3>
+    <p>Predict first: does the Pod get a new name? A new IP? A new restart count?</p>
+    <pre data-label="Mac"><code class="language-bash">kubectl get pod traced -o wide</code></pre>
+    <pre data-label="Worker"><code class="language-bash">kill -9 $PID</code></pre>
+    <pre data-label="Mac"><code class="language-bash">kubectl get pod traced -o wide
+kubectl describe pod traced</code></pre>
+    <p><code>RESTARTS</code> goes up by one, while the name and IP stay the same. Under <code>Last State</code> you'll find exit
+      code 137. Same Pod, same namespaces, new process.</p>
+    <h3>Experiment 2: restart containerd</h3>
+    <pre data-label="Worker"><code class="language-bash">ID=$(crictl ps --name traced -q)
+PID=$(crictl inspect $ID | jq .info.pid)
+systemctl restart containerd
+ps -o pid,ppid,args -p $PID</code></pre>
+    <p>The process has the same PID and never stopped. Its parent is the shim, and the shim doesn't depend on
+      containerd. That's what shims are for: you can upgrade containerd without restarting every application on the
+      node. Clean up:</p>
+    <pre data-label="Mac"><code class="language-bash">kubectl delete pod traced</code></pre>
+    <aside class="callout tip"><p><strong>Remember:</strong> a container is a process. When Kubernetes tools don't answer
+      your question, <code>ps</code>, <code>lsns</code>, <code>nsenter</code>, and <code>/sys/fs/cgroup</code> on the node
+      still will.</p></aside>
+  </section>
+
+  <section class="lesson-section" id="practice">
+    <h2>Practice</h2>
+
+    <div class="exercise" data-id="i02-e1" data-title="Shared or private?">
+      <div class="exercise-prompt"><p>Given a parsed <code>config.json</code>, write <code>shared(config)</code> that returns
+        a <strong>sorted</strong> list of the namespace types the container <em>joins</em>, meaning entries in
+        <code>linux.namespaces</code> with a non-empty <code>path</code>.</p></div>
+<textarea class="starter">
+def shared(config):
+    ...
+</textarea>
+      <script type="text/x-python" class="tests">
+APP = {"linux": {"namespaces": [
+    {"type": "pid"}, {"type": "ipc", "path": "/proc/1412/ns/ipc"}, {"type": "uts", "path": "/proc/1412/ns/uts"},
+    {"type": "mount"}, {"type": "network", "path": "/proc/1412/ns/net"}]}}
+PAUSE = {"linux": {"namespaces": [{"type": "pid"}, {"type": "network"}, {"type": "uts", "path": ""}]}}
+
+def test_app_container():
+    assert shared(APP) == ["ipc", "network", "uts"]
+
+def test_pause_makes_its_own():
+    assert shared(PAUSE) == [], "no path, or an empty one, means a new namespace"
+      </script>
+      <details class="hint"><summary>Hint</summary><p><code>entry.get("path")</code> is falsy when it's missing or
+        empty.</p></details>
+      <details class="solution"><summary>Show solution</summary><pre><code class="language-python">def shared(config):
+    return sorted(ns["type"] for ns in config["linux"]["namespaces"] if ns.get("path"))</code></pre></details>
+    </div>
+
+    <div class="exercise" data-id="i02-e2" data-title="Write the cgroup files">
+      <div class="exercise-prompt"><p>Write <code>cgroup_files(limits)</code> that turns a container's
+        <code>resources.limits</code> into a dict of cgroup file to text. Memory becomes <code>memory.max</code> in bytes.
+        CPU becomes <code>cpu.max</code> as <code>"QUOTA 100000"</code>. A missing limit is written as
+        <code>"max"</code> for memory and <code>"max 100000"</code> for CPU.</p></div>
+<textarea class="starter">
+import kubelab
+
+def cgroup_files(limits):
+    ...
+</textarea>
+      <script type="text/x-python" class="tests">
+def test_both():
+    assert cgroup_files({"memory": "64Mi", "cpu": "500m"}) == {"memory.max": "67108864", "cpu.max": "50000 100000"}
+
+def test_more_than_one_cpu():
+    assert cgroup_files({"memory": "1Gi", "cpu": "1500m"}) == {"memory.max": "1073741824", "cpu.max": "150000 100000"}
+
+def test_no_limits():
+    assert cgroup_files({}) == {"memory.max": "max", "cpu.max": "max 100000"}
+      </script>
+      <details class="hint"><summary>Hint</summary><p><code>kubelab.parse_memory</code> gives bytes and
+        <code>kubelab.parse_cpu</code> gives CPUs. Multiply CPUs by 100000 and round to a whole number.</p></details>
+      <details class="solution"><summary>Show solution</summary><pre><code class="language-python">import kubelab
+
+def cgroup_files(limits):
+    memory = str(int(kubelab.parse_memory(limits["memory"]))) if "memory" in limits else "max"
+    quota = str(round(kubelab.parse_cpu(limits["cpu"]) * 100_000)) if "cpu" in limits else "max"
+    return {"memory.max": memory, "cpu.max": f"{quota} 100000"}</code></pre></details>
+    </div>
+
+    <div class="exercise" data-id="i02-e3" data-title="What does this exit code mean?">
+      <div class="exercise-prompt"><p>Write <code>explain_exit(code, oom=False)</code>. Return <code>"ok"</code> for 0,
+        <code>"out of memory"</code> when <code>oom</code> is true and the code is 137, <code>"signal N"</code> for codes
+        above 128 (N is the code minus 128), and <code>"error N"</code> for anything else.</p></div>
+<textarea class="starter">
+def explain_exit(code, oom=False):
+    ...
+</textarea>
+      <script type="text/x-python" class="tests">
+def test_ok():
+    assert explain_exit(0) == "ok"
+
+def test_error():
+    assert explain_exit(1) == "error 1"
+    assert explain_exit(127) == "error 127"
+
+def test_signals():
+    assert explain_exit(143) == "signal 15", "143 is a polite stop: SIGTERM"
+    assert explain_exit(137) == "signal 9", "137 alone only tells you it was killed"
+
+def test_oom():
+    assert explain_exit(137, oom=True) == "out of memory"
+      </script>
+      <details class="hint"><summary>Hint</summary><p>Check the special cases first, in the order given.</p></details>
+      <details class="solution"><summary>Show solution</summary><pre><code class="language-python">def explain_exit(code, oom=False):
+    if code == 0:
+        return "ok"
+    if code == 137 and oom:
+        return "out of memory"
+    if code &gt; 128:
+        return f"signal {code - 128}"
+    return f"error {code}"</code></pre></details>
+    </div>
+  </section>
+
+  <section class="lesson-section" id="mini-project">
+    <h2>Lab: a hardened container, no Kubernetes</h2>
+    <div class="project-box">
+      <div class="widget-head"><span class="w-kind">Lab i02-lab1</span><span class="w-title">config.json: write what containerd writes</span></div>
+      <div class="widget-body">
+        <p>Start from what <code>runc spec</code> produces and turn it into a locked-down, resource-limited container. Then
+          run it on your worker with <code>runc</code> and test every limit yourself.</p>
+        <pre data-label="Mac"><code class="language-bash">pixi run start i02-lab1
+pixi run grade i02-lab1</code></pre>
+        <ul class="checklist" data-id="i02-lab1">
+          <li>Runs <code>sleep 600</code> as an unprivileged user, with no capabilities</li>
+          <li>Has its own namespaces and a read-only root filesystem</li>
+          <li>Is limited to 64 MiB of memory, half a CPU, and 32 processes</li>
+          <li>Running on the worker, it survives a memory hog and a process flood</li>
+          <li><code>pixi run grade i02-lab1</code> passes</li>
+        </ul>
+        <p><strong>Stretch:</strong> write the Pod manifest that makes Kubernetes generate an equivalent file, then compare
+          the two <code>config.json</code> files.</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="lesson-section" id="quiz">
+    <h2>Quiz</h2>
+    <div class="quiz" data-id="i02-quiz">
+<script type="application/json">
+{"title": "Containers without Kubernetes quiz", "passScore": 0.7, "questions": [
+  {"type": "single", "prompt": "What is a container, to the Linux kernel?", "options": ["A lightweight virtual machine", "A process with namespaces, a root filesystem, and cgroups applied", "A special kernel object", "An image"], "answer": 1, "explanation": "<p>There's no container object in the kernel. It's a process plus settings.</p>"},
+  {"type": "single", "prompt": "Which feature limits what a process can <em>use</em>?", "options": ["Namespaces", "Cgroups", "chroot", "Mounts"], "answer": 1, "explanation": "<p>Namespaces limit what it can see. Cgroups limit CPU, memory, and process count.</p>"},
+  {"type": "single", "prompt": "Inside a container your process is PID 1. What is it on the node?", "options": ["Also PID 1", "It isn't visible", "An ordinary process with a different PID", "A thread of containerd"], "answer": 2, "explanation": "<p>A PID namespace adds a second numbering. The node still sees every process.</p>"},
+  {"type": "single", "prompt": "Why does a running container survive a restart of containerd?", "options": ["The kubelet restarts it quickly", "Its parent is the shim, not containerd", "runc keeps running", "etcd restores it"], "answer": 1, "explanation": "<p>The shim holds the container's output and exit status, so containerd can come and go.</p>"},
+  {"type": "single", "prompt": "What does the pause container do?", "options": ["Delays startup", "Holds the Pod's shared namespaces open", "Pulls images", "Runs health checks"], "answer": 1, "explanation": "<p>App containers join its network, IPC, and hostname namespaces, so those outlive any one container.</p>"},
+  {"type": "multi", "prompt": "Which are shared by all containers in a Pod by default?", "options": ["The IP address", "The root filesystem", "The hostname", "The process list"], "answer": [0, 2], "explanation": "<p>Network, IPC, and hostname are shared. Files are private, and so is the process list unless you set <code>shareProcessNamespace</code>.</p>"},
+  {"type": "single", "prompt": "A process goes over its CPU limit. What happens?", "options": ["It's killed", "It's made to wait", "It moves to another node", "Nothing"], "answer": 1, "explanation": "<p>The kernel pauses it until the next period. Going over a <em>memory</em> limit is what gets a process killed.</p>"},
+  {"type": "single", "prompt": "In <code>config.json</code>, what does a namespace entry with a <code>path</code> mean?", "options": ["Create a new namespace there", "Join the existing namespace at that path", "Mount that path", "Log to that path"], "answer": 1, "explanation": "<p>That's how containers in one Pod end up on the same network.</p>"},
+  {"type": "text", "prompt": "What is the name of the interface between the kubelet and the container runtime? (abbreviation)", "answer": ["CRI", "container runtime interface"], "explanation": "<p>The kubelet can work with any runtime that speaks CRI, such as containerd or CRI-O.</p>"},
+  {"type": "text", "prompt": "Which command runs a program inside another process's namespaces?", "answer": ["nsenter"], "explanation": "<p><code>nsenter -t PID -n</code> lets you use the node's network tools inside a Pod's network.</p>"}
+]}
+</script>
+    </div>
+  </section>
+
+  <section class="lesson-section" id="recap">
+    <h2>Recap</h2>
+    <ul>
+      <li>A container is a process with namespaces (what it sees), a rootfs (its files), and cgroups (what it uses).</li>
+      <li>runc builds that from a <code>config.json</code> and exits. The shim stays behind as the parent.</li>
+      <li>kubelet → CRI → containerd → shim → runc → your process.</li>
+      <li>A Pod is a set of shared namespaces, held open by the pause container.</li>
+      <li>CPU limits make a process wait. Memory limits get it killed, with exit code 137.</li>
+    </ul>
+    <div class="flashcards" data-title="Containers without Kubernetes">
+      <script type="application/json">
+      [{"front": "Namespace", "back": "A private copy of one kind of system resource, such as process IDs or the network."},
+       {"front": "Cgroup", "back": "A kernel group with limits on CPU, memory, and process count."},
+       {"front": "OCI bundle", "back": "A folder with a <code>rootfs</code> and a <code>config.json</code>."},
+       {"front": "runc", "back": "Sets up the kernel features, starts the process, and exits."},
+       {"front": "containerd-shim", "back": "The parent of a Pod's processes. Lets containerd restart without stopping them."},
+       {"front": "Pause container", "back": "Holds a Pod's network, IPC, and hostname namespaces open."},
+       {"front": "<code>limits.memory</code> becomes", "back": "<code>memory.max</code>"},
+       {"front": "<code>limits.cpu</code> becomes", "back": "<code>cpu.max</code>"},
+       {"front": "Exit code 137", "back": "128 + 9: killed by SIGKILL, often for running out of memory."},
+       {"front": "Use the node's tools on a Pod's network", "back": "<code>nsenter -t PID -n COMMAND</code>"}]
+      </script>
+    </div>
+    <h3>Going further</h3>
+    <ul>
+      <li><a href="https://man7.org/linux/man-pages/man7/namespaces.7.html">Linux manual: namespaces</a></li>
+      <li><a href="https://docs.kernel.org/admin-guide/cgroup-v2.html">Linux kernel: Control Group v2</a></li>
+      <li><a href="https://github.com/opencontainers/runtime-spec/blob/main/spec.md">OCI runtime specification</a></li>
+      <li><a href="https://kubernetes.io/docs/concepts/architecture/cri/">Kubernetes: Container Runtime Interface</a></li>
+      <li>Next: <a href="../reference/roadmap.html#internals">the control plane</a>, starting with the API server</li>
+    </ul>
+  </section>
+</main>
+</body>
+</html>

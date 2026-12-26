@@ -1,0 +1,25 @@
+# Text answers are compared without regard to case or extra spaces.
+
+# The folder the kubelet reads static Pods from.
+static_pod_folder = ""
+
+# The program (process 1) that starts the kubelet and containerd.
+starts_the_kubelet = ""
+
+# The only component with credentials for etcd.
+etcd_client = ""
+
+# After you deleted the scheduler's mirror Pod, did its container get a new ID? "yes" or "no"
+mirror_delete_new_container = ""
+
+# Experiment 1, no scheduler: the new Pod's status.
+no_scheduler_status = ""
+
+# Experiment 2, no controller manager: how many ReplicaSets the new Deployment had. (A number.)
+no_controller_replicasets = -1
+
+# Experiment 3, no API server: were the containers on the worker still running? "yes" or "no"
+no_apiserver_containers_running = ""
+
+# Experiment 4, stopped kubelet: the worker's status once the control plane noticed.
+no_kubelet_node_status = ""

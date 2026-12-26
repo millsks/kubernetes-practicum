@@ -1,0 +1,301 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>I00 · A Clean Lab · Kubernetes Practicum</title>
+<link rel="stylesheet" href="../assets/css/course.css">
+<script src="../assets/js/curriculum.js"></script>
+<script src="../assets/js/kubelab-src.js"></script>
+<script src="../assets/js/viz.js" defer></script>
+<script src="../assets/js/viz-k8s.js" defer></script>
+<script src="../assets/js/course.js" defer></script>
+</head>
+<body data-root="../" data-module="i00">
+<main class="lesson">
+  <header class="lesson-hero">
+    <p class="eyebrow">Cluster Internals · Level 1 Novice · I00</p>
+    <h1>A Clean Lab</h1>
+    <p class="lede">To see how a cluster works, you need one you're free to break. In under an hour you'll build it from nothing, in its own virtual machine with its own settings, so no experiment here can touch anything else on your Mac.</p>
+    <div class="lesson-meta"><span>⏱ ~45 minutes</span><span>Prerequisites: you can read a Pod manifest and have used kubectl</span></div>
+    <ul class="objectives">
+      <li>Explain what runs inside what: Mac, Colima, Docker, node, Pod</li>
+      <li>Keep the lab apart with a Colima profile, a Docker context, and its own kubeconfig</li>
+      <li>Create a two-node cluster and prove that commands reach only that cluster</li>
+      <li>Pause, reset, and completely remove the lab</li>
+    </ul>
+  </header>
+
+  <section class="lesson-section" id="track">
+    <h2>What this track does</h2>
+    <p>You already know what Kubernetes does with your YAML. This track opens the machine up. You'll find each
+      component as a process on a Linux node, read the files it reads, talk to it directly, switch it off, and see
+      exactly what stops. Each level builds on the one before:</p>
+    <div class="scroll"><table>
+      <thead><tr><th>Level</th><th>You learn</th><th>You can then</th></tr></thead>
+      <tbody>
+        <tr><td><strong>1 · Novice</strong></td><td>Where every part lives, and what a container really is</td><td>Point at any component and prove it's running</td></tr>
+        <tr><td><strong>2 · Intermediate</strong></td><td>The control plane: API server, etcd, controllers</td><td>Follow one request from <code>curl</code> to disk and back</td></tr>
+        <tr><td><strong>3 · Advanced</strong></td><td>The nodes: scheduler, kubelet, Pod networking, Services</td><td>Follow one Pod and one packet through every step</td></tr>
+        <tr><td><strong>4 · Pro</strong></td><td>High availability, and failures you haven't seen before</td><td>Diagnose a broken cluster from symptoms alone</td></tr>
+      </tbody>
+    </table></div>
+    <p>Every module uses the same loop: <strong>predict, break, observe, repair</strong>. Write your prediction down
+      before you run the command. A wrong prediction shows you exactly what to study.</p>
+  </section>
+
+  <section class="lesson-section" id="layers">
+    <h2>What runs inside what</h2>
+    <p>Kubernetes runs on Linux, and macOS isn't Linux. So the lab has three layers inside your Mac:</p>
+    <figure class="figure">
+      <svg class="diagram" viewBox="0 0 700 250" role="img" aria-label="Your Mac contains a Colima virtual machine, which runs Docker, which runs two containers that act as Kubernetes nodes">
+        <rect x="8" y="8" width="684" height="234" rx="10" fill="none" stroke="var(--fg-muted)" stroke-dasharray="5 4"/>
+        <text x="22" y="30" font-size="13" font-weight="600" fill="var(--fg-muted)">Your Mac: kubectl, kind, docker (command-line clients)</text>
+        <rect x="28" y="44" width="644" height="182" rx="10" fill="var(--bg-elev)" stroke="var(--border-strong)"/>
+        <text x="42" y="66" font-size="13" font-weight="600" fill="var(--fg)">Colima profile "internals": a Linux VM running Docker</text>
+        <rect x="48" y="80" width="292" height="130" rx="8" fill="var(--accent-soft)" stroke="var(--accent)"/>
+        <text x="62" y="102" font-size="13" font-weight="600" fill="var(--fg)">internals-control-plane</text>
+        <text x="62" y="126" font-size="12" fill="var(--fg)">API server, etcd, scheduler,</text>
+        <text x="62" y="144" font-size="12" fill="var(--fg)">controller manager</text>
+        <text x="62" y="172" font-size="12" fill="var(--fg-muted)">kubelet, containerd, kube-proxy</text>
+        <rect x="360" y="80" width="292" height="130" rx="8" fill="var(--accent-soft)" stroke="var(--accent)"/>
+        <text x="374" y="102" font-size="13" font-weight="600" fill="var(--fg)">internals-worker</text>
+        <text x="374" y="126" font-size="12" fill="var(--fg)">your Pods</text>
+        <text x="374" y="172" font-size="12" fill="var(--fg-muted)">kubelet, containerd, kube-proxy</text>
+      </svg>
+      <figcaption>Each Kubernetes "node" is a Docker container that behaves like a small Linux server.</figcaption>
+    </figure>
+    <ul>
+      <li><strong>Colima</strong> starts a Linux virtual machine on your Mac and runs Docker in it. A
+        <strong>profile</strong> is one separate VM with its own disk, images, and containers.</li>
+      <li><strong>kind</strong> ("Kubernetes in Docker") creates each cluster node as a Docker container. Inside each
+        one, <code>systemd</code>, a kubelet, and containerd run as they would on a real server.</li>
+      <li><strong>kubectl</strong> stays on your Mac and talks to the cluster over HTTPS.</li>
+    </ul>
+    <p>That's why <code>docker exec internals-worker ...</code> is this track's version of "SSH into the worker".</p>
+  </section>
+
+  <section class="lesson-section" id="isolation">
+    <h2>Keep the lab to itself</h2>
+    <p>You're going to break this cluster on purpose, so nothing else on your Mac should be within reach. Command-line
+      tools decide what to talk to from settings, and those settings are what you isolate:</p>
+    <div class="scroll"><table>
+      <thead><tr><th>Setting</th><th>Who reads it</th><th>What it does here</th></tr></thead>
+      <tbody>
+        <tr><td><code>COLIMA_PROFILE</code></td><td>colima</td><td>Makes a plain <code>colima status</code> mean the <code>internals</code> VM</td></tr>
+        <tr><td><code>DOCKER_CONTEXT</code></td><td>docker, kind</td><td>Points at that VM's Docker. Colima names a profile's context <code>colima-&lt;profile&gt;</code></td></tr>
+        <tr><td><code>DOCKER_HOST</code></td><td>docker, kind</td><td>Must be <em>unset</em>: when present, it overrides <code>DOCKER_CONTEXT</code></td></tr>
+        <tr><td><code>KUBECONFIG</code></td><td>kubectl, kind</td><td>A separate file, so your usual <code>~/.kube/config</code> is neither read nor changed</td></tr>
+        <tr><td><code>PRACTICUM_CONTEXT</code></td><td>this course's live checks</td><td>Which kubectl context to grade against. kind names it <code>kind-&lt;cluster&gt;</code></td></tr>
+      </tbody>
+    </table></div>
+    <p>These are <strong>environment variables</strong>: they apply only to the terminal window where you set them. You
+      write them once in a file, then load that file with <code>source</code>. Open a new window without loading the
+      file and you're back to your normal setup.</p>
+    <aside class="callout warn"><p>Load the file in <strong>every</strong> terminal you use for this track. If a
+      command shows clusters or containers you don't recognise, stop and check the variables first.</p></aside>
+    <div class="runnable" data-predict data-title="Predict: which Docker does this terminal use?">
+<textarea>
+def docker_target(env):
+    if env.get("DOCKER_HOST"):
+        return env["DOCKER_HOST"]
+    return env.get("DOCKER_CONTEXT", "whatever 'docker context use' last chose")
+
+print(docker_target({"DOCKER_CONTEXT": "colima-internals"}))
+print(docker_target({"DOCKER_CONTEXT": "colima-internals", "DOCKER_HOST": "unix:///other.sock"}))
+</textarea>
+    </div>
+  </section>
+
+  <section class="lesson-section" id="build">
+    <h2>Build it</h2>
+    <p>The commands below assume a Mac with <a href="https://brew.sh">Homebrew</a> and nothing else. First, the
+      tools:</p>
+    <pre data-label="Mac"><code class="language-bash">brew install colima docker kind kubectl</code></pre>
+    <p><code>docker</code> here is only the command-line client. The Docker engine itself runs in the VM.</p>
+
+    <h3>Step 1: write the two files</h3>
+    <p>The lab at the end of this module has you write <code>internals.env</code> (the variables) and
+      <code>kind-internals.yaml</code> (the cluster). Start it now, write both from the specification, and come back
+      once <code>grade</code> passes:</p>
+    <pre data-label="Mac"><code class="language-bash">pixi run start i00-lab1
+pixi run grade i00-lab1</code></pre>
+
+    <h3>Step 2: start the VM</h3>
+    <pre data-label="Mac"><code class="language-bash">colima start --profile internals --cpus 4 --memory 6 --disk 40 --vm-type vz --activate=false --template=false</code></pre>
+    <div class="scroll"><table>
+      <thead><tr><th>Part</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td><code>--profile internals</code></td><td>Create (or start) the VM with this name</td></tr>
+        <tr><td><code>--cpus 4 --memory 6 --disk 40</code></td><td>4 CPUs, 6 GiB of memory, up to 40 GiB of disk</td></tr>
+        <tr><td><code>--vm-type vz</code></td><td>Use Apple's built-in virtualization</td></tr>
+        <tr><td><code>--activate=false</code></td><td>Don't make this the default Docker for every terminal</td></tr>
+        <tr><td><code>--template=false</code></td><td>Ignore any saved Colima template, so you get exactly these settings</td></tr>
+      </tbody>
+    </table></div>
+    <p>To start it again on another day, use the same command.</p>
+
+    <h3>Step 3: load the variables and create the cluster</h3>
+    <pre data-label="Mac"><code class="language-bash">source work/i00-lab1/internals.env
+kind create cluster --config work/i00-lab1/kind-internals.yaml
+kubectl get nodes</code></pre>
+    <div class="scroll"><table>
+      <thead><tr><th>Command</th><th>What it does</th></tr></thead>
+      <tbody>
+        <tr><td><code>source FILE</code></td><td>Runs the file in <em>this</em> shell, so its variables stay set</td></tr>
+        <tr><td><code>kind create cluster --config FILE</code></td><td>Starts one container per node, sets up Kubernetes in them, and writes access details to your <code>KUBECONFIG</code> file</td></tr>
+        <tr><td><code>kubectl get nodes</code></td><td>Asks the API server for its Node objects</td></tr>
+      </tbody>
+    </table></div>
+    <p>Wait until both nodes say <code>Ready</code>. It usually takes under a minute after the cluster is created.</p>
+  </section>
+
+  <section class="lesson-section" id="prove">
+    <h2>Prove it's isolated</h2>
+    <pre data-label="Mac"><code class="language-bash">docker context show
+docker ps --format '{{.Names}}'
+kubectl config get-contexts</code></pre>
+    <p>Expect <code>colima-internals</code>, then only <code>internals-control-plane</code> and
+      <code>internals-worker</code>, then a single context called <code>kind-internals</code>. Anything extra means
+      that a variable isn't set in this terminal.</p>
+    <h3>Pause, reset, remove</h3>
+    <div class="scroll"><table>
+      <thead><tr><th>You want to</th><th>Run</th><th>What survives</th></tr></thead>
+      <tbody>
+        <tr><td>Free up memory for now</td><td><code>colima stop --profile internals</code></td><td>Everything on the VM's disk</td></tr>
+        <tr><td>Start the cluster over</td><td><code>kind delete cluster --name internals</code>, then create it again</td><td>The VM</td></tr>
+        <tr><td>Remove the whole lab</td><td><code>colima delete internals --data</code></td><td>Nothing: the VM, its images, and its containers are gone for good</td></tr>
+      </tbody>
+    </table></div>
+    <aside class="callout tip"><p>Broke the cluster beyond repair? Delete and recreate it. It takes a couple of
+      minutes and is never cheating.</p></aside>
+    <aside class="callout note" data-title="If nodes don't become Ready"><p>If a component's logs say
+      <code>too many open files</code>, raise the VM's file-watch limits, then recreate the cluster:
+      <code>colima ssh --profile internals -- sudo sysctl -w fs.inotify.max_user_watches=524288 fs.inotify.max_user_instances=512</code></p></aside>
+  </section>
+
+  <section class="lesson-section" id="practice">
+    <h2>Practice</h2>
+    <div class="exercise" data-id="i00-e1" data-title="Name the context">
+      <div class="exercise-prompt"><p>Write <code>contexts(profile, cluster)</code> returning a tuple: the Docker context
+        that Colima creates for <code>profile</code>, and the kubectl context that kind creates for
+        <code>cluster</code>.</p></div>
+<textarea class="starter">
+def contexts(profile, cluster):
+    ...
+</textarea>
+      <script type="text/x-python" class="tests">
+def test_lab():
+    assert contexts("internals", "internals") == ("colima-internals", "kind-internals")
+
+def test_different_names():
+    assert contexts("lab", "demo") == ("colima-lab", "kind-demo"), "the profile and the cluster can have different names"
+      </script>
+      <details class="hint"><summary>Hint</summary><p>Each tool adds its own name and a dash in front.</p></details>
+      <details class="solution"><summary>Show solution</summary><pre><code class="language-python">def contexts(profile, cluster):
+    return (f"colima-{profile}", f"kind-{cluster}")</code></pre></details>
+    </div>
+
+    <div class="exercise" data-id="i00-e2" data-title="Is this terminal safe?">
+      <div class="exercise-prompt"><p>Write <code>leaks(env)</code> that returns a <strong>sorted</strong> list of the
+        variables that would let a command in this terminal reach something outside the lab:
+        <code>COLIMA_PROFILE</code> isn't <code>internals</code>, <code>DOCKER_CONTEXT</code> isn't
+        <code>colima-internals</code>, <code>DOCKER_HOST</code> is set to anything non-empty, or
+        <code>KUBECONFIG</code> is missing or empty.</p></div>
+<textarea class="starter">
+def leaks(env):
+    ...
+</textarea>
+      <script type="text/x-python" class="tests">
+GOOD = {"COLIMA_PROFILE": "internals", "DOCKER_CONTEXT": "colima-internals", "KUBECONFIG": "/tmp/internals.config"}
+
+def test_good():
+    assert leaks(GOOD) == []
+
+def test_empty_terminal():
+    assert leaks({}) == ["COLIMA_PROFILE", "DOCKER_CONTEXT", "KUBECONFIG"]
+
+def test_docker_host_wins():
+    assert leaks({**GOOD, "DOCKER_HOST": "unix:///other.sock"}) == ["DOCKER_HOST"], "DOCKER_HOST overrides DOCKER_CONTEXT"
+      </script>
+      <details class="hint"><summary>Hint</summary><p>Use <code>env.get(name)</code>, which gives <code>None</code> for
+        a missing variable, and collect the names of the ones that are wrong.</p></details>
+      <details class="solution"><summary>Show solution</summary><pre><code class="language-python">def leaks(env):
+    found = []
+    if env.get("COLIMA_PROFILE") != "internals":
+        found.append("COLIMA_PROFILE")
+    if env.get("DOCKER_CONTEXT") != "colima-internals":
+        found.append("DOCKER_CONTEXT")
+    if env.get("DOCKER_HOST"):
+        found.append("DOCKER_HOST")
+    if not env.get("KUBECONFIG"):
+        found.append("KUBECONFIG")
+    return sorted(found)</code></pre></details>
+    </div>
+  </section>
+
+  <section class="lesson-section" id="mini-project">
+    <h2>Lab: the clean lab</h2>
+    <div class="project-box">
+      <div class="widget-head"><span class="w-kind">Lab i00-lab1</span><span class="w-title">Your variables file and cluster config</span></div>
+      <div class="widget-body">
+        <p>Write <code>internals.env</code> and <code>kind-internals.yaml</code>, then build the lab with them.</p>
+        <pre data-label="Mac"><code class="language-bash">pixi run start i00-lab1
+pixi run grade i00-lab1
+source work/i00-lab1/internals.env
+pixi run grade-live i00-lab1</code></pre>
+        <ul class="checklist" data-id="i00-lab1">
+          <li>All four variables are exported, and <code>DOCKER_HOST</code> is unset</li>
+          <li>The cluster is named <code>internals</code>, with one control-plane node and one worker</li>
+          <li><code>docker ps</code> shows only the two <code>internals</code> nodes</li>
+          <li><code>kubectl config get-contexts</code> shows only <code>kind-internals</code></li>
+          <li><code>pixi run grade i00-lab1</code> passes</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <section class="lesson-section" id="quiz">
+    <h2>Quiz</h2>
+    <div class="quiz" data-id="i00-quiz">
+<script type="application/json">
+{"title": "Clean lab quiz", "passScore": 0.7, "questions": [
+  {"type": "single", "prompt": "What is a kind \"node\"?", "options": ["A virtual machine on your Mac", "A Docker container running systemd, a kubelet, and containerd", "A Pod", "A process on macOS"], "answer": 1, "explanation": "<p>kind runs each node as a container. It behaves like a small Linux server, which is why you can <code>docker exec</code> into it.</p>"},
+  {"type": "single", "prompt": "What does a Colima profile give you?", "options": ["A different color theme", "A second Docker client", "A separate VM with its own Docker, images, and containers", "A Kubernetes namespace"], "answer": 2, "explanation": "<p>Each profile is its own virtual machine, so deleting one can't affect another.</p>"},
+  {"type": "single", "prompt": "Both <code>DOCKER_HOST</code> and <code>DOCKER_CONTEXT</code> are set. Which one does docker use?", "options": ["DOCKER_CONTEXT", "DOCKER_HOST", "Neither", "The one set last"], "answer": 1, "explanation": "<p><code>DOCKER_HOST</code> takes precedence, so the lab's file unsets it.</p>"},
+  {"type": "single", "prompt": "You open a new terminal window and <code>kubectl get nodes</code> shows a cluster you don't recognise. Why?", "options": ["The lab was deleted", "kind renamed the cluster", "The variables only exist in the terminal where you loaded them", "The API server is down"], "answer": 2, "explanation": "<p>Environment variables belong to one shell and its children. Run <code>source</code> on the file again.</p>"},
+  {"type": "multi", "prompt": "Which are gone after <code>colima delete internals --data</code>?", "options": ["The cluster", "Images pulled into this VM", "The files in <code>work/</code>", "The VM"], "answer": [0, 1, 3], "explanation": "<p>Your work files live on the Mac, not in the VM.</p>"},
+  {"type": "text", "prompt": "Which shell command loads a variables file into the current terminal?", "answer": ["source", "."], "explanation": "<p>Running the file as a program would set the variables in a child shell that exits immediately.</p>"}
+]}
+</script>
+    </div>
+  </section>
+
+  <section class="lesson-section" id="recap">
+    <h2>Recap</h2>
+    <ul>
+      <li>Mac → Colima VM → Docker → node containers → containerd → your Pods.</li>
+      <li>The lab has its own VM, Docker context, and kubeconfig, chosen by variables in one file.</li>
+      <li>Load that file in every terminal. Check <code>docker context show</code> when in doubt.</li>
+      <li>Delete and recreate the cluster whenever you want a fresh start.</li>
+    </ul>
+    <div class="flashcards" data-title="A clean lab">
+      <script type="application/json">
+      [{"front": "Colima profile", "back": "One separate Linux VM, with its own Docker engine and data."},
+       {"front": "Docker context for profile <code>internals</code>", "back": "<code>colima-internals</code>"},
+       {"front": "kubectl context for cluster <code>internals</code>", "back": "<code>kind-internals</code>"},
+       {"front": "KUBECONFIG", "back": "The file kubectl reads for cluster addresses and credentials."},
+       {"front": "Get inside the worker node", "back": "<code>docker exec -it internals-worker bash</code>"},
+       {"front": "Predict, break, observe, repair", "back": "The loop used in every module of this track."}]
+      </script>
+    </div>
+    <h3>Going further</h3>
+    <ul>
+      <li><a href="https://colima.run/docs/">Colima documentation</a></li>
+      <li><a href="https://kind.sigs.k8s.io/docs/user/configuration/">kind: Configuration</a></li>
+      <li>Next: <a href="i01-map-the-cluster.html">I01 Map the Cluster</a></li>
+    </ul>
+  </section>
+</main>
+</body>
+</html>

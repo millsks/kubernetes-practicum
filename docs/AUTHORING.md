@@ -191,6 +191,17 @@ in light and dark themes.
 |---|---|---|
 | `reconcile` | Steps a ReplicaSet controller through a delete, a scale-up, a node failure, and a scale-down | none |
 | `rollout` | Animates a Deployment's rolling update for any replicas, maxSurge, and maxUnavailable | `replicas`, `maxSurge`, `maxUnavailable` |
+| `blackout` | Switches cluster components off and shows which jobs stop | none |
+
+## The Cluster Internals track
+
+- Modules are `i00`, `i01`, ... and labs are `i01-lab1`. The track is self-contained: assume a clean Mac, and never
+  refer to another Colima profile, cluster, or stage of the course.
+- The lab is Colima profile `internals` (Docker context `colima-internals`) and kind cluster `internals` (one
+  control-plane node, one worker). Settings come only from `work/i00-lab1/internals.env`; never tell the learner to
+  switch a global Docker or kubectl context.
+- Label every command block with where it runs: `Mac`, `Control plane`, or `Worker`. Explain every new command.
+- Every experiment follows predict, break, observe, repair, and must end with the cluster healthy.
 
 ## kubelab: the helper library exercises and lab checks use
 
@@ -202,14 +213,17 @@ code. It never talks to a cluster. Read `reference/kubelab.html` for the full AP
 ```python
 import kubelab
 
-docs = kubelab.load_manifests(yaml_text)               # list of dicts; ManifestError on bad YAML
-kubelab.check_object(obj)                              # API-server-style problems (empty = valid)
-kubelab.warnings(obj)                                  # best-practice gaps
-kubelab.selector_matches(selector, labels)             # matchLabels / matchExpressions / plain mapping
-kubelab.parse_cpu("250m"); kubelab.parse_memory("128Mi")
-kubelab.qos_class(pod_spec); kubelab.rollout_bounds(4, 1, 0)
-kubelab.pod_issue(pod)                                 # PodIssue(reason, container, hint) or None
-kubelab.check_kind_config(config); kubelab.port_mappings(config)
+docs = kubelab.load_manifests(yaml_text)  # list of dicts; ManifestError on bad YAML
+kubelab.check_object(obj)  # API-server-style problems (empty = valid)
+kubelab.warnings(obj)  # best-practice gaps
+kubelab.selector_matches(selector, labels)  # matchLabels / matchExpressions / plain mapping
+kubelab.parse_cpu("250m")
+kubelab.parse_memory("128Mi")
+kubelab.qos_class(pod_spec)
+kubelab.rollout_bounds(4, 1, 0)
+kubelab.pod_issue(pod)  # PodIssue(reason, container, hint) or None
+kubelab.check_kind_config(config)
+kubelab.port_mappings(config)
 kubelab.dig(obj, "spec.template.spec.containers.0.image")
 ```
 

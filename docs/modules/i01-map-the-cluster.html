@@ -1,0 +1,496 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>I01 · Map the Cluster · Kubernetes Practicum</title>
+<link rel="stylesheet" href="../assets/css/course.css">
+<script src="../assets/js/curriculum.js"></script>
+<script src="../assets/js/kubelab-src.js"></script>
+<script src="../assets/js/viz.js" defer></script>
+<script src="../assets/js/viz-k8s.js" defer></script>
+<script src="../assets/js/course.js" defer></script>
+</head>
+<body data-root="../" data-module="i01">
+<main class="lesson">
+  <header class="lesson-hero">
+    <p class="eyebrow">Cluster Internals · Level 1 Novice · I01</p>
+    <h1>Map the Cluster</h1>
+    <p class="lede">A cluster can feel like one big machine. It's really a handful of ordinary programs that read files, listen on ports, and leave each other notes in a database. In this module you find every one of them, then switch them off one by one to see what each is for.</p>
+    <div class="lesson-meta"><span>⏱ ~2.5 hours</span><span>Prerequisites: <a href="i00-a-clean-lab.html">I00 A Clean Lab</a></span></div>
+    <ul class="objectives">
+      <li>Name every component and find it as a process, a port, and a file</li>
+      <li>Explain how the control plane starts itself with static Pods</li>
+      <li>Say who connects to whom, and which certificate proves it</li>
+      <li>Predict what still works when any one component stops</li>
+      <li>Use the last completed step to find the component that failed</li>
+    </ul>
+  </header>
+
+  <section class="lesson-section" id="cast">
+    <h2>Two kinds of machine, nine parts</h2>
+    <p>A <strong>node</strong> is a machine in the cluster. The <strong>control plane</strong> is the set of programs
+      that make decisions. <strong>Worker</strong> nodes run your applications. Every node, including the one that
+      hosts the control plane, also runs a few programs of its own.</p>
+    <div class="scroll"><table>
+      <thead><tr><th>Component</th><th>Where</th><th>In one sentence</th></tr></thead>
+      <tbody>
+        <tr><td><strong>etcd</strong></td><td>Control plane</td><td>The database that holds every object in the cluster</td></tr>
+        <tr><td><strong>kube-apiserver</strong></td><td>Control plane</td><td>The front door: checks every request, then reads or writes etcd</td></tr>
+        <tr><td><strong>kube-controller-manager</strong></td><td>Control plane</td><td>Many small loops that create, fix, and clean up objects</td></tr>
+        <tr><td><strong>kube-scheduler</strong></td><td>Control plane</td><td>Chooses a node for each new Pod</td></tr>
+        <tr><td><strong>kubelet</strong></td><td>Every node</td><td>Makes this node run the Pods it has been given</td></tr>
+        <tr><td><strong>containerd</strong></td><td>Every node</td><td>Pulls images and runs containers when the kubelet asks</td></tr>
+        <tr><td><strong>kube-proxy</strong></td><td>Every node</td><td>Writes the kernel rules that send Service traffic to Pods</td></tr>
+        <tr><td><strong>kindnet</strong> (the CNI)</td><td>Every node</td><td>Gives Pods their network. Other clusters use Calico, Cilium, or OVN-Kubernetes</td></tr>
+        <tr><td><strong>CoreDNS</strong></td><td>Ordinary Pods</td><td>Turns Service names into addresses</td></tr>
+      </tbody>
+    </table></div>
+    <p>There's nothing mysterious about any of them: each one is a program, running as a Linux process, that reads some
+      files and listens on some ports. The rest of this module proves it.</p>
+    <aside class="callout note" data-title="Before you start"><p>Finish <a href="i00-a-clean-lab.html">I00</a>, and run
+      <code>source work/i00-lab1/internals.env</code> in this terminal. Blocks labelled <strong>Mac</strong> run in
+      that terminal. Blocks labelled <strong>Control plane</strong> or <strong>Worker</strong> run inside that
+      node.</p></aside>
+  </section>
+
+  <section class="lesson-section" id="processes">
+    <h2>Find them as processes</h2>
+    <p>Open a shell on the control-plane node:</p>
+    <pre data-label="Mac"><code class="language-bash">docker exec -it internals-control-plane bash</code></pre>
+    <p><code>docker exec</code> runs a program in a running container, <code>-it</code> connects your keyboard and
+      screen to it, and <code>bash</code> is the program. Type <code>exit</code> to leave. Now list the processes:</p>
+    <pre data-label="Control plane"><code class="language-bash">ps -eo pid,ppid,comm</code></pre>
+    <p><code>-e</code> means every process, and <code>-o</code> picks the columns: process ID, <strong>parent</strong>
+      process ID, and name. This is a trimmed example. Your numbers will differ:</p>
+    <pre><code class="language-bash">    PID    PPID COMMAND
+      1       0 systemd
+    260       1 containerd
+    827       1 kubelet
+    399       1 containerd-shim
+    542     399 pause
+    697     399 kube-apiserver
+    412       1 containerd-shim
+    518     412 pause
+    776     412 etcd</code></pre>
+    <p>Read the parent column, because it tells you who depends on whom:</p>
+    <ul>
+      <li><code>systemd</code> is process 1. It started <strong>containerd</strong> and the <strong>kubelet</strong>, and
+        restarts them if they die. These two are the only Kubernetes parts that run directly on the machine.</li>
+      <li>Everything else is a <strong>container</strong>. The API server and etcd run in Pods, each under a small
+        helper called a <code>containerd-shim</code>. You'll take shims and <code>pause</code> apart in
+        <a href="i02-containers-without-kubernetes.html">I02</a>.</li>
+      <li>The shims' parent is process 1, <em>not</em> containerd. That's why restarting containerd doesn't kill your
+        containers.</li>
+    </ul>
+    <aside class="callout think"><p>The API server runs as a Pod. But Pods are created through the API server. So who
+      created the first one? Decide on an answer before you read on.</p></aside>
+  </section>
+
+  <section class="lesson-section" id="static-pods">
+    <h2>Static Pods: how the control plane starts itself</h2>
+    <p>The kubelet accepts Pods from two places. One is the API server. The other is a <strong>folder on disk</strong>:</p>
+    <pre data-label="Control plane"><code class="language-bash">ls /etc/kubernetes/manifests
+grep staticPodPath /var/lib/kubelet/config.yaml</code></pre>
+    <p>You'll see four files: <code>etcd.yaml</code>, <code>kube-apiserver.yaml</code>,
+      <code>kube-controller-manager.yaml</code>, and <code>kube-scheduler.yaml</code>. The second command shows the
+      kubelet setting that names this folder. The kubelet watches it: add a Pod file and the Pod starts, remove the
+      file and the Pod stops. No API server is needed. These are <strong>static Pods</strong>, and they answer the
+      chicken-and-egg question.</p>
+    <pre class="mermaid">
+flowchart LR
+  systemd --> kubelet
+  systemd --> containerd
+  F[/manifests folder/] --> kubelet
+  kubelet -->|asks| containerd
+  containerd --> etcd & A[API server] & C[controller manager] & S[scheduler]
+    </pre>
+    <h3>The mirror Pod</h3>
+    <p>Static Pods still show up in kubectl, because the kubelet posts a read-only copy called a
+      <strong>mirror Pod</strong>. Prove that it's only a copy:</p>
+    <pre data-label="Mac"><code class="language-bash">docker exec internals-control-plane crictl ps --name kube-scheduler
+kubectl -n kube-system delete pod kube-scheduler-internals-control-plane
+kubectl -n kube-system get pod kube-scheduler-internals-control-plane
+docker exec internals-control-plane crictl ps --name kube-scheduler</code></pre>
+    <p><code>crictl</code> lists what the container runtime is running, without going through the API server.
+      <code>-n kube-system</code> selects the namespace that holds the cluster's own Pods. The Pod object is back
+      within seconds with a new age, but the <strong>container ID is unchanged</strong>. You deleted a copy. The
+      scheduler never noticed.</p>
+    <h3>Tell the three kinds apart</h3>
+    <pre data-label="Mac"><code class="language-bash">kubectl -n kube-system get pods -o custom-columns=NAME:.metadata.name,OWNER:.metadata.ownerReferences[0].kind,NODE:.spec.nodeName</code></pre>
+    <p><code>custom-columns</code> prints only the fields you name. Each Pod's owner tells you what keeps it alive:</p>
+    <div class="scroll"><table>
+      <thead><tr><th>Owner</th><th>Kept alive by</th><th>Examples</th></tr></thead>
+      <tbody>
+        <tr><td><code>Node</code></td><td>The kubelet, from a file: a static Pod</td><td>etcd, API server, controller manager, scheduler</td></tr>
+        <tr><td><code>DaemonSet</code></td><td>A controller that wants one on every node</td><td>kube-proxy, kindnet</td></tr>
+        <tr><td><code>ReplicaSet</code></td><td>A controller that wants a set number anywhere</td><td>CoreDNS</td></tr>
+        <tr><td><code>&lt;none&gt;</code></td><td>Nothing: delete it and it's gone</td><td>A Pod you made with <code>kubectl run</code></td></tr>
+      </tbody>
+    </table></div>
+  </section>
+
+  <section class="lesson-section" id="ports">
+    <h2>Find them by their ports</h2>
+    <pre data-label="Control plane"><code class="language-bash">ss -tlnp</code></pre>
+    <p><code>ss</code> lists network sockets: <code>-t</code> for TCP, <code>-l</code> for listening ones,
+      <code>-n</code> for numbers instead of names, and <code>-p</code> for the process. These are the ones to know:</p>
+    <div class="scroll"><table>
+      <thead><tr><th>Port</th><th>Process</th><th>Who connects</th><th>Open to</th></tr></thead>
+      <tbody>
+        <tr><td>6443</td><td>kube-apiserver</td><td>Everyone: kubectl, kubelets, controllers, Pods</td><td>The network</td></tr>
+        <tr><td>2379</td><td>etcd</td><td>The API server</td><td>The node's addresses, with a certificate</td></tr>
+        <tr><td>2380</td><td>etcd</td><td>Other etcd members, when there are several</td><td>The node's address</td></tr>
+        <tr><td>10250</td><td>kubelet</td><td>The API server, for logs, exec, and metrics</td><td>The network</td></tr>
+        <tr><td>10248</td><td>kubelet</td><td>Local health check</td><td>This node only</td></tr>
+        <tr><td>10256</td><td>kube-proxy</td><td>Load balancers checking the node</td><td>The network</td></tr>
+        <tr><td>10257</td><td>kube-controller-manager</td><td>Local health check and metrics</td><td>This node only</td></tr>
+        <tr><td>10259</td><td>kube-scheduler</td><td>Local health check and metrics</td><td>This node only</td></tr>
+      </tbody>
+    </table></div>
+    <p>An address starting with <code>127.</code> is only reachable from the same machine. <code>0.0.0.0</code> means
+      every address the machine has. The scheduler and controller manager are <em>clients</em> of the API server:
+      nothing connects to them to do the cluster's work, so they stay local.</p>
+    <p>Now ask each one whether it's healthy:</p>
+    <pre data-label="Control plane"><code class="language-bash">curl -k https://127.0.0.1:10259/healthz
+curl -k https://127.0.0.1:10257/healthz
+curl http://127.0.0.1:10248/healthz</code></pre>
+    <p>Each answers <code>ok</code>. <code>-k</code> skips certificate checking, which is fine for a health check on the
+      same machine. From your Mac, the API server gives a detailed report, including whether it can reach etcd:</p>
+    <pre data-label="Mac"><code class="language-bash">kubectl get --raw '/readyz?verbose'</code></pre>
+    <p><code>--raw</code> fetches a URL path from the API server and prints the reply as is.</p>
+  </section>
+
+  <section class="lesson-section" id="certificates">
+    <h2>Find how they trust each other</h2>
+    <p>Almost every connection here uses <strong>mutual TLS</strong>: both sides show a certificate, and each checks
+      that a certificate authority (CA) it trusts signed the other's. A certificate is an ID card, and the CA is the
+      office that issues it.</p>
+    <pre data-label="Control plane"><code class="language-bash">ls /etc/kubernetes/pki /etc/kubernetes/pki/etcd
+openssl x509 -in /etc/kubernetes/pki/apiserver-kubelet-client.crt -noout -subject -issuer
+kubeadm certs check-expiration</code></pre>
+    <div class="scroll"><table>
+      <thead><tr><th>Command</th><th>What it does</th></tr></thead>
+      <tbody>
+        <tr><td><code>openssl x509 -in FILE</code></td><td>Reads a certificate. <code>-noout</code> hides the encoded text, <code>-subject</code> prints who it belongs to, <code>-issuer</code> prints who signed it</td></tr>
+        <tr><td><code>kubeadm certs check-expiration</code></td><td>Lists every certificate that kubeadm made, and when it expires</td></tr>
+      </tbody>
+    </table></div>
+    <p>There are <strong>separate CAs</strong> for the cluster and for etcd. A certificate that the API server accepts
+      isn't accepted by etcd. That's how "only the API server talks to etcd" is enforced: only the API server is given
+      a client certificate from etcd's CA, <code>apiserver-etcd-client.crt</code>.</p>
+    <p>The other components log in with a <strong>kubeconfig</strong> file, just as you do. Look for
+      <code>scheduler.conf</code>, <code>controller-manager.conf</code>, and <code>kubelet.conf</code> in
+      <code>/etc/kubernetes</code>. They're ordinary API clients with their own names and permissions.</p>
+    <aside class="callout warn"><p>These certificates last one year by default, while the CAs last ten. A
+      kubeadm cluster that nobody upgrades or renews for a year stops accepting connections. It's a classic outage,
+      and now you know the command that predicts it.</p></aside>
+  </section>
+
+  <section class="lesson-section" id="conversations">
+    <h2>Who talks to whom</h2>
+    <pre class="mermaid">
+flowchart TB
+  K[kubectl] --> A
+  C[controller manager] --> A
+  S[scheduler] --> A
+  KL[kubelet on every node] --> A
+  P[kube-proxy on every node] --> A
+  D[CoreDNS] --> A
+  A[API server] --> E[(etcd)]
+  A -.->|logs, exec| KL
+  KL -->|CRI socket| R[containerd]
+    </pre>
+    <p>Three rules cover nearly everything:</p>
+    <ol>
+      <li><strong>All arrows point at the API server.</strong> Components never call each other to hand over work.</li>
+      <li><strong>Clients keep a connection open.</strong> Each opens a <em>watch</em>, and the API server streams
+        changes to it. Nobody has to poll.</li>
+      <li><strong>Two exceptions.</strong> The API server calls the kubelet for <code>kubectl logs</code> and
+        <code>exec</code>, and the kubelet calls containerd through a local socket file.</li>
+    </ol>
+    <p>See who's in charge of the control loops right now:</p>
+    <pre data-label="Mac"><code class="language-bash">kubectl -n kube-system get lease
+kubectl -n kube-node-lease get lease</code></pre>
+    <p>A <strong>Lease</strong> is a small object that its holder must keep renewing. The first list shows which copy of
+      the scheduler and controller manager is the active leader. The second is each kubelet's heartbeat. When a
+      heartbeat stops, the node is marked <code>NotReady</code>.</p>
+  </section>
+
+  <section class="lesson-section" id="blackout">
+    <h2>Predict the blackout</h2>
+    <p>Switch parts off and see which jobs stop. Before each click, say out loud what you expect:</p>
+    <div class="viz" data-viz="blackout"></div>
+    <aside class="callout think"><p>With the API server off, a crashed container on the worker still restarts, but a
+      deleted Pod is never replaced. Why are those two different?</p></aside>
+    <details class="reveal"><summary>Reveal</summary><p>Restarting a container is the <em>kubelet's</em> job, and it
+      already knows which Pods it runs. Replacing a Pod is a <em>controller's</em> job, and it needs the API server to
+      notice the gap and create a new object.</p></details>
+  </section>
+
+  <section class="lesson-section" id="break-it">
+    <h2>Now do it for real</h2>
+    <p>Moving a file out of the static Pod folder stops that component. Moving it back starts it again. Write your
+      predictions in the lab's <code>answers.toml</code> as you go.</p>
+
+    <h3>Experiment 1: no scheduler</h3>
+    <pre data-label="Mac"><code class="language-bash">docker exec internals-control-plane mv /etc/kubernetes/manifests/kube-scheduler.yaml /root/
+docker exec internals-control-plane crictl ps --name kube-scheduler</code></pre>
+    <p>Repeat the second command until the list is empty, which can take about 20 seconds. Then create work for the
+      missing scheduler:</p>
+    <pre data-label="Mac"><code class="language-bash">kubectl create deployment probe --image=busybox:1.36 -- sleep 3600
+kubectl get pods -o wide
+kubectl describe pod -l app=probe</code></pre>
+    <p>The Pod exists, so the controllers did their part. But its status is <code>Pending</code>, its
+      <code>NODE</code> is <code>&lt;none&gt;</code>, and there are <strong>no events at all</strong>. Compare that with a
+      full cluster, where a <em>working</em> scheduler leaves a <code>FailedScheduling</code> event. Silence is the
+      clue. Repair it and watch:</p>
+    <pre data-label="Mac"><code class="language-bash">docker exec internals-control-plane mv /root/kube-scheduler.yaml /etc/kubernetes/manifests/
+kubectl get pods -o wide --watch</code></pre>
+    <p>Press Ctrl-C to stop watching. You didn't recreate the Pod. The scheduler came back, saw the current state, and
+      acted on it.</p>
+
+    <h3>Experiment 2: no controller manager</h3>
+    <pre data-label="Mac"><code class="language-bash">docker exec internals-control-plane mv /etc/kubernetes/manifests/kube-controller-manager.yaml /root/
+docker exec internals-control-plane crictl ps --name kube-controller-manager</code></pre>
+    <p>Once the list is empty:</p>
+    <pre data-label="Mac"><code class="language-bash">kubectl create deployment orphan --image=busybox:1.36 -- sleep 3600
+kubectl get deployment,replicaset,pod -l app=orphan</code></pre>
+    <p>The API server accepted your Deployment, and nothing else happened: no ReplicaSet and no Pod. "Created" only
+      means "written down". Put the file back. It can take around 20 seconds to act, because the new process must first
+      take over the old leader's Lease.</p>
+    <pre data-label="Mac"><code class="language-bash">docker exec internals-control-plane mv /root/kube-controller-manager.yaml /etc/kubernetes/manifests/
+kubectl get deployment,replicaset,pod -l app=orphan</code></pre>
+
+    <h3>Experiment 3: no API server</h3>
+    <pre data-label="Mac"><code class="language-bash">docker exec internals-control-plane mv /etc/kubernetes/manifests/kube-apiserver.yaml /root/
+kubectl get pods
+docker exec internals-worker crictl ps</code></pre>
+    <p>The API server finishes open requests before it exits, so repeat <code>kubectl get pods</code> until it fails.
+      Then look at the <code>crictl</code> output on the worker: your containers are still running. You've lost the
+      ability to <em>change</em> the cluster, not the applications in it. Repair it, and wait for the health check to
+      say <code>ok</code>:</p>
+    <pre data-label="Mac"><code class="language-bash">docker exec internals-control-plane mv /root/kube-apiserver.yaml /etc/kubernetes/manifests/
+kubectl get --raw /readyz</code></pre>
+
+    <h3>Experiment 4: a silent kubelet</h3>
+    <pre data-label="Mac"><code class="language-bash">docker exec internals-worker systemctl stop kubelet
+kubectl get nodes --watch</code></pre>
+    <p><code>systemctl</code> controls the services that systemd runs. For roughly 40 seconds nothing seems wrong. Then
+      the worker turns <code>NotReady</code>, because its heartbeats stopped. The containers on it are still running.
+      The control plane has simply stopped hearing from the node. After about five more minutes it would replace those
+      Pods elsewhere if it could. Bring the kubelet back and clean up:</p>
+    <pre data-label="Mac"><code class="language-bash">docker exec internals-worker systemctl start kubelet
+kubectl delete deployment probe orphan
+kubectl get nodes</code></pre>
+    <aside class="callout tip"><p><strong>Remember:</strong> a missing component doesn't raise an error. Work just stops
+      moving at that point. So ask "what was the last step that <em>did</em> happen?" and look at whoever owns the next
+      one.</p></aside>
+  </section>
+
+  <section class="lesson-section" id="practice">
+    <h2>Practice</h2>
+
+    <div class="exercise" data-id="i01-e1" data-title="Who owns the next step?">
+      <div class="exercise-prompt"><p>Write <code>suspect(seen)</code>. <code>seen</code> is the set of things that have
+        happened: <code>"deployment"</code>, <code>"replicaset"</code>, <code>"pod"</code>, <code>"node"</code> (a node
+        is assigned), and <code>"running"</code>. Return the component that owns the <strong>first missing</strong>
+        step: <code>"kube-apiserver"</code> for the Deployment, <code>"kube-controller-manager"</code> for the
+        ReplicaSet or Pod, <code>"kube-scheduler"</code> for the node, <code>"kubelet"</code> for running, or
+        <code>None</code> if everything happened.</p></div>
+<textarea class="starter">
+def suspect(seen):
+    ...
+</textarea>
+      <script type="text/x-python" class="tests">
+def test_all_fine():
+    assert suspect({"deployment", "replicaset", "pod", "node", "running"}) is None
+
+def test_nothing_accepted():
+    assert suspect(set()) == "kube-apiserver"
+
+def test_only_written_down():
+    assert suspect({"deployment"}) == "kube-controller-manager", "experiment 2: a Deployment and nothing else"
+
+def test_no_pod():
+    assert suspect({"deployment", "replicaset"}) == "kube-controller-manager"
+
+def test_pending_without_node():
+    assert suspect({"deployment", "replicaset", "pod"}) == "kube-scheduler", "experiment 1: Pending with no node"
+
+def test_assigned_not_running():
+    assert suspect({"deployment", "replicaset", "pod", "node"}) == "kubelet"
+      </script>
+      <details class="hint"><summary>Hint</summary><p>Make an ordered list of <code>(step, owner)</code> pairs and return
+        the owner of the first step that isn't in <code>seen</code>.</p></details>
+      <details class="solution"><summary>Show solution</summary><pre><code class="language-python">def suspect(seen):
+    chain = [
+        ("deployment", "kube-apiserver"),
+        ("replicaset", "kube-controller-manager"),
+        ("pod", "kube-controller-manager"),
+        ("node", "kube-scheduler"),
+        ("running", "kubelet"),
+    ]
+    for step, owner in chain:
+        if step not in seen:
+            return owner
+    return None</code></pre></details>
+    </div>
+
+    <div class="exercise" data-id="i01-e2" data-title="Is the leader still alive?">
+      <div class="exercise-prompt"><p>A Lease has <code>renewTime</code> and <code>leaseDurationSeconds</code>. Write
+        <code>expired(lease, now)</code>, returning <code>True</code> when <strong>more</strong> than
+        <code>leaseDurationSeconds</code> have passed since <code>renewTime</code>. Times are plain numbers of
+        seconds. A Lease with no holder (<code>holderIdentity</code> missing or empty) is always free, so return
+        <code>True</code>.</p></div>
+<textarea class="starter">
+def expired(lease, now):
+    ...
+</textarea>
+      <script type="text/x-python" class="tests">
+L = {"holderIdentity": "a", "renewTime": 100, "leaseDurationSeconds": 15}
+
+def test_fresh():
+    assert expired(L, 110) is False
+
+def test_boundary():
+    assert expired(L, 115) is False, "exactly 15 seconds is still valid"
+
+def test_old():
+    assert expired(L, 116) is True
+
+def test_no_holder():
+    assert expired({**L, "holderIdentity": ""}, 101) is True
+      </script>
+      <details class="hint"><summary>Hint</summary><p>Handle the empty holder first, then compare
+        <code>now - renewTime</code> with the duration.</p></details>
+      <details class="solution"><summary>Show solution</summary><pre><code class="language-python">def expired(lease, now):
+    if not lease.get("holderIdentity"):
+        return True
+    return now - lease["renewTime"] &gt; lease["leaseDurationSeconds"]</code></pre></details>
+    </div>
+
+    <div class="exercise" data-id="i01-e3" data-title="Read the process tree">
+      <div class="exercise-prompt"><p>Write <code>ancestors(ps_text, name)</code> for text like the output of
+        <code>ps -eo pid,ppid,comm</code>, including the header line. Return the command names from that process up to
+        process 1: <code>["etcd", "containerd-shim", "systemd"]</code>. Return <code>[]</code> if no process has that
+        name.</p></div>
+<textarea class="starter">
+def ancestors(ps_text, name):
+    ...
+</textarea>
+      <script type="text/x-python" class="tests">
+PS = """    PID    PPID COMMAND
+      1       0 systemd
+    260       1 containerd
+    412       1 containerd-shim
+    518     412 pause
+    776     412 etcd
+    827       1 kubelet
+"""
+
+def test_container():
+    assert ancestors(PS, "etcd") == ["etcd", "containerd-shim", "systemd"]
+
+def test_host_process():
+    assert ancestors(PS, "kubelet") == ["kubelet", "systemd"], "the kubelet runs directly under systemd"
+
+def test_missing():
+    assert ancestors(PS, "nginx") == []
+      </script>
+      <details class="hint"><summary>Hint</summary><p>Skip the first line and build a dict of pid to
+        <code>(ppid, name)</code>. Then follow parents until the pid isn't in the dict.</p></details>
+      <details class="solution"><summary>Show solution</summary><pre><code class="language-python">def ancestors(ps_text, name):
+    table = {}
+    for line in ps_text.strip().splitlines()[1:]:
+        pid, ppid, comm = line.split(None, 2)
+        table[int(pid)] = (int(ppid), comm.strip())
+    pid = next((p for p, (_, comm) in table.items() if comm == name), None)
+    chain = []
+    while pid in table:
+        parent, comm = table[pid]
+        chain.append(comm)
+        pid = parent
+    return chain</code></pre></details>
+    </div>
+  </section>
+
+  <section class="lesson-section" id="mini-project">
+    <h2>Lab: take a census of your cluster</h2>
+    <div class="project-box">
+      <div class="widget-head"><span class="w-kind">Lab i01-lab1</span><span class="w-title">census.py: from raw output to a map</span></div>
+      <div class="widget-body">
+        <p>Write a small tool that reads the raw output of <code>ss</code> and <code>kubectl</code> and reports what's
+          listening, who can reach it, and what keeps each Pod alive. Record your four experiments in
+          <code>answers.toml</code>.</p>
+        <pre data-label="Mac"><code class="language-bash">pixi run start i01-lab1
+pixi run grade i01-lab1
+pixi run grade-live i01-lab1</code></pre>
+        <ul class="checklist" data-id="i01-lab1">
+          <li><code>listeners()</code> finds each process, address, and port, IPv4 and IPv6</li>
+          <li>Ports reachable from other machines are separated from local ones</li>
+          <li><code>keeper()</code> tells static, DaemonSet, ReplicaSet, and bare Pods apart</li>
+          <li>All four experiments run, observed, and repaired</li>
+          <li><code>pixi run grade i01-lab1</code> passes, and the live check agrees with your cluster</li>
+        </ul>
+        <p><strong>Stretch:</strong> run your census against the worker too, and explain every difference.</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="lesson-section" id="quiz">
+    <h2>Quiz</h2>
+    <div class="quiz" data-id="i01-quiz">
+<script type="application/json">
+{"title": "Map the cluster quiz", "passScore": 0.7, "questions": [
+  {"type": "multi", "prompt": "Which two programs does systemd run directly on a kubeadm-style node?", "options": ["kubelet", "etcd", "containerd", "kube-scheduler"], "answer": [0, 2], "explanation": "<p>The kubelet and the container runtime run on the machine itself. The control plane runs in containers.</p>"},
+  {"type": "single", "prompt": "How can the API server run as a Pod when Pods are created through the API server?", "options": ["etcd starts it", "The kubelet starts it from a file on disk", "kubectl starts it", "The scheduler places it"], "answer": 1, "explanation": "<p>It's a static Pod. The kubelet reads the manifests folder without needing the API server.</p>"},
+  {"type": "single", "prompt": "You delete the mirror Pod of the scheduler. What happens to the scheduler's container?", "options": ["It stops", "It restarts on another node", "Nothing", "It's recreated with a new ID"], "answer": 2, "explanation": "<p>The mirror Pod is a read-only copy. The kubelet posts it again, and the container keeps running. To stop a static Pod, move its file.</p>"},
+  {"type": "single", "prompt": "A new Pod is <code>Pending</code>, has no node, and has no events. What do you check first?", "options": ["The kubelet on a worker", "The scheduler", "CoreDNS", "kube-proxy"], "answer": 1, "explanation": "<p>The next step is choosing a node, and a working scheduler would at least leave a <code>FailedScheduling</code> event.</p>"},
+  {"type": "single", "prompt": "<code>kubectl create deployment</code> succeeds, but no ReplicaSet ever appears. Which component is down?", "options": ["The API server", "The controller manager", "The scheduler", "containerd"], "answer": 1, "explanation": "<p>The API server accepted and stored the object. Creating the ReplicaSet is the Deployment controller's job.</p>"},
+  {"type": "single", "prompt": "The API server is down. What happens to applications that are already running?", "options": ["They stop", "They keep running", "They restart every 5 minutes", "They move to another node"], "answer": 1, "explanation": "<p>They're Linux processes. You lose the ability to change the cluster until the API server is back.</p>"},
+  {"type": "single", "prompt": "A process listens on <code>127.0.0.1:10259</code>. Who can connect?", "options": ["Anyone on the network", "Any Pod in the cluster", "Only programs on that same node", "Only the API server"], "answer": 2, "explanation": "<p>127.0.0.1 is the machine's own loopback address. This is the scheduler's health and metrics port.</p>"},
+  {"type": "single", "prompt": "What stops the scheduler from reading etcd directly?", "options": ["Nothing", "It has no client certificate from etcd's CA", "etcd only runs on workers", "A NetworkPolicy"], "answer": 1, "explanation": "<p>etcd trusts its own CA. The API server is given a client certificate from it. The scheduler only has credentials for the API server.</p>"},
+  {"type": "text", "prompt": "Which port does the Kubernetes API server listen on in this cluster?", "answer": ["6443"], "explanation": "<p>6443 is the usual port for kubeadm-style clusters, including kind.</p>"},
+  {"type": "text", "prompt": "Which command-line tool lists containers by asking the runtime on the node, without the API server?", "answer": ["crictl"], "explanation": "<p>It's the tool to reach for when kubectl doesn't answer.</p>"}
+]}
+</script>
+    </div>
+  </section>
+
+  <section class="lesson-section" id="recap">
+    <h2>Recap</h2>
+    <ul>
+      <li>systemd runs the kubelet and containerd. The kubelet runs the control plane from files. Everything else is an
+        ordinary Pod.</li>
+      <li>Every component is a client of the API server, and only the API server has credentials for etcd.</li>
+      <li>Ports on <code>127.0.0.1</code> are private to the node. 6443 and 10250 are the ones the cluster depends on.</li>
+      <li>Running applications outlive the control plane. Change is what stops.</li>
+      <li>When work stalls, find the last step that happened and check whoever owns the next one.</li>
+    </ul>
+    <div class="flashcards" data-title="Map the cluster">
+      <script type="application/json">
+      [{"front": "Static Pod", "back": "A Pod the kubelet runs from a file on the node, without the API server."},
+       {"front": "Mirror Pod", "back": "The read-only copy of a static Pod that the kubelet posts to the API server."},
+       {"front": "Where are the control plane's files?", "back": "<code>/etc/kubernetes/manifests</code>"},
+       {"front": "6443", "back": "kube-apiserver"},
+       {"front": "2379 and 2380", "back": "etcd: 2379 for clients, 2380 for other members."},
+       {"front": "10250", "back": "kubelet: the API server connects here for logs and exec."},
+       {"front": "Pending, no node, no events", "back": "Suspect the scheduler."},
+       {"front": "Deployment exists, no ReplicaSet", "back": "Suspect the controller manager."},
+       {"front": "Lease", "back": "An object its holder must keep renewing. Used for leader election and node heartbeats."},
+       {"front": "<code>crictl ps</code>", "back": "Lists containers from the runtime on the node, even with the API server down."}]
+      </script>
+    </div>
+    <h3>Going further</h3>
+    <ul>
+      <li><a href="https://kubernetes.io/docs/concepts/overview/components/">Kubernetes: Cluster components</a></li>
+      <li><a href="https://kubernetes.io/docs/tasks/configure-pod-container/static-pod/">Kubernetes: Static Pods</a></li>
+      <li><a href="https://kubernetes.io/docs/reference/networking/ports-and-protocols/">Kubernetes: Ports and protocols</a></li>
+      <li><a href="https://kubernetes.io/docs/concepts/architecture/leases/">Kubernetes: Leases</a></li>
+      <li>Next: <a href="i02-containers-without-kubernetes.html">I02 Containers Without Kubernetes</a></li>
+    </ul>
+  </section>
+</main>
+</body>
+</html>
