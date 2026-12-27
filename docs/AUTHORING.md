@@ -57,6 +57,8 @@ Capstone pages use `data-module="c1"` (the manifest id) so completion tracking w
 6. `id="recap"`: a summary list, flashcards (8–12 cards), and "Going further" links to kubernetes.io/docs,
    kind.sigs.k8s.io, and similar.
 
+Use American English spelling and grammar (behavior, recognize, labeled).
+
 Write for a motivated beginner who becomes a professional: define every term on first use, explain *why* as well as
 *how*, show common mistakes, and finish each section with what to remember. Aim for the depth of a good textbook chapter.
 

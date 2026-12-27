@@ -161,7 +161,7 @@
       h("a", { class: "pp-brand", href: ROOT + "index.html", html: `${icon.logo}<span>${esc(C.title)} <small>${esc(C.badge || ("Python " + C.python))}</small></span>` }),
       h("span", { class: "spacer" }),
       h("span", { class: "pp-progress-pill", id: "pp-progress-pill", text: progressText() }),
-      h("button", { class: "icon-btn", id: "pp-theme", "aria-label": "Colour theme", onclick: toggleTheme }),
+      h("button", { class: "icon-btn", id: "pp-theme", "aria-label": "Color theme", onclick: toggleTheme }),
     );
     const sidebar = h("nav", { class: "pp-sidebar", "aria-label": "Curriculum" });
     renderSidebar(sidebar);

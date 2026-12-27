@@ -41,7 +41,7 @@
       declaration and runs <strong>controllers</strong> that notice any difference between what you declared and
       what exists, and fix it. Nobody, including you, scripts the steps.</p>
     <div class="card-grid">
-      <div class="card"><h4>Scheduling</h4><p>Pick a node with enough CPU and memory, honouring your rules.</p></div>
+      <div class="card"><h4>Scheduling</h4><p>Pick a node with enough CPU and memory, honoring your rules.</p></div>
       <div class="card"><h4>Self-healing</h4><p>Replace containers and Pods that die, and Pods on nodes that die.</p></div>
       <div class="card"><h4>Rollouts</h4><p>Move from one version to the next gradually, and roll back.</p></div>
       <div class="card"><h4>Discovery</h4><p>Give a changing set of Pods one stable name and address.</p></div>
@@ -71,7 +71,7 @@
         <text x="285" y="271" text-anchor="middle" font-size="11" fill="var(--fg-muted)">(not on kind)</text>
         <line x1="160" y1="98" x2="110" y2="140" stroke="var(--fg)" stroke-width="1.5"/>
         <line x1="230" y1="98" x2="280" y2="140" stroke="var(--fg)" stroke-width="1.5"/>
-        <line x1="150" y1="98" x2="105" y2="230" stroke="var(--fg)" stroke-width="1.5"/>
+        <path d="M110 71 H20 V257 H30" fill="none" stroke="var(--fg)" stroke-width="1.5"/>
         <rect x="410" y="10" width="360" height="310" rx="10" fill="none" stroke="var(--fg-muted)" stroke-dasharray="5 4"/>
         <text x="424" y="30" font-size="13" font-weight="600" fill="var(--fg-muted)">Worker node</text>
         <rect x="430" y="44" width="150" height="54" rx="8" fill="var(--accent)"/>
@@ -99,7 +99,7 @@
     <div class="scroll"><table>
       <thead><tr><th>Component</th><th>Runs on</th><th>Job in one sentence</th></tr></thead>
       <tbody>
-        <tr><td>kube-apiserver</td><td>Control plane</td><td>Authenticates, authorises, validates, and stores every object; serves watches</td></tr>
+        <tr><td>kube-apiserver</td><td>Control plane</td><td>Authenticates, authorizes, validates, and stores every object; serves watches</td></tr>
         <tr><td>etcd</td><td>Control plane</td><td>A consistent key-value store that holds the entire cluster state</td></tr>
         <tr><td>kube-scheduler</td><td>Control plane</td><td>Assigns each unscheduled Pod to a node by filtering and scoring</td></tr>
         <tr><td>kube-controller-manager</td><td>Control plane</td><td>Runs the built-in reconcile loops: ReplicaSet, Deployment, Node, Job, EndpointSlice, and more</td></tr>
@@ -501,7 +501,7 @@ pixi run grade m01-lab1</code></pre>
 <script type="application/json">
 {"title": "How Kubernetes Thinks quiz", "passScore": 0.7, "questions": [
   {"type": "single", "prompt": "Which component decides which node a new Pod runs on?", "options": ["kubelet", "kube-scheduler", "kube-proxy", "etcd"], "answer": 1, "explanation": "<p>The scheduler filters and scores nodes, then binds the Pod by setting <code>spec.nodeName</code>. The kubelet on that node runs it.</p>"},
-  {"type": "single", "prompt": "Which component may read and write etcd directly?", "options": ["Any controller", "The kubelet", "Only the API server", "CoreDNS"], "answer": 2, "explanation": "<p>Everything else goes through the API server, which handles authentication, authorisation, admission, and validation.</p>"},
+  {"type": "single", "prompt": "Which component may read and write etcd directly?", "options": ["Any controller", "The kubelet", "Only the API server", "CoreDNS"], "answer": 2, "explanation": "<p>Everything else goes through the API server, which handles authentication, authorization, admission, and validation.</p>"},
   {"type": "single", "prompt": "Who writes an object's <code>status</code>?", "options": ["You, in the manifest", "Controllers and the kubelet", "etcd", "kubectl"], "answer": 1, "explanation": "<p>You write the spec (desired state). The system writes the status (observed state).</p>"},
   {"type": "single", "prompt": "You delete a Pod owned by a ReplicaSet. What happens?", "options": ["It's gone for good", "The ReplicaSet controller creates a replacement with a new name", "The kubelet restores the same Pod", "etcd rolls back the deletion"], "answer": 1, "explanation": "<p>The controller sees fewer Pods than desired and creates one. Pods are cattle, not pets: the replacement is a new object.</p>"},
   {"type": "single", "prompt": "What makes Kubernetes controllers robust to missed events?", "options": ["They retry every event three times", "They're level-triggered: they compare current state with desired state each pass", "etcd replays all events", "The scheduler buffers events"], "answer": 1, "explanation": "<p>Acting on state rather than on individual events means a restarted controller still does the right thing.</p>"},

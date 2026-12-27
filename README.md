@@ -61,7 +61,7 @@ pixi run grade-live m02-lab1  # optional: also apply it to the primer cluster
 ```
 
 Grading copies your workspace to `build/labs/<lab>/`, so checks never modify `work/`. Live checks use the
-`kind-primer` context (override with `PRACTICUM_CONTEXT`) and create throwaway namespaces that they delete afterwards.
+`kind-primer` context (override with `PRACTICUM_CONTEXT`) and create throwaway namespaces that they delete afterward.
 
 ## Single-file edition
 

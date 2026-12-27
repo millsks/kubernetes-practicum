@@ -38,9 +38,9 @@
       <div class="card"><h4>Cgroups</h4><p>Limit what it can <strong>use</strong>: CPU, memory, and number of processes.</p></div>
     </div>
     <p>In this module you switch them on one at a time, by hand, on the worker node. Then you'll look at a real Pod and
-      recognise every piece.</p>
+      recognize every piece.</p>
     <aside class="callout note" data-title="Before you start"><p>Load your variables with
-      <code>source work/i00-lab1/internals.env</code>. Blocks labelled <strong>Worker</strong> run in a shell you open
+      <code>source work/i00-lab1/internals.env</code>. Blocks labeled <strong>Worker</strong> run in a shell you open
       with <code>docker exec -it internals-worker bash</code>. Yes, that node is itself a container. The kernel features
       work the same way one level down.</p></aside>
   </section>
@@ -179,7 +179,7 @@ runc spec
 jq '.linux.namespaces, .process.args, .root' config.json
 runc run demo</code></pre>
     <p><code>runc spec</code> writes a starter <code>config.json</code>, and <code>jq</code> prints parts of a JSON file. You'll
-      recognise the namespaces list. <code>runc run demo</code> starts a container called <code>demo</code> and puts you in
+      recognize the namespaces list. <code>runc run demo</code> starts a container called <code>demo</code> and puts you in
       a shell inside it. In a second worker shell, <code>runc list</code> shows its PID on the node. Type
       <code>exit</code> to stop it.</p>
     <p>The starter file is already safer than your handmade version. It makes the root filesystem read-only, drops most

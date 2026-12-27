@@ -55,7 +55,7 @@ docker cp work/i07-lab1/hello.yaml internals-worker:/etc/kubernetes/manifests/do
 ## Live check (optional)
 
 `pixi run grade-live i07-lab1` asks your doctor about both nodes, which should be healthy, and looks for the mirror Pod
-`doctor-visit-internals-worker`. Remove the file from the worker afterwards.
+`doctor-visit-internals-worker`. Remove the file from the worker afterward.
 
 ## Done when
 

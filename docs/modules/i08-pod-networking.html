@@ -29,7 +29,7 @@
 
   <section class="lesson-section" id="rules">
     <h2>Three rules and a gap</h2>
-<aside class="callout note" data-title="Before you start"><p>Load your settings with <code>source work/i00-lab1/internals.env</code> in every Mac terminal, and check that <code>kubectl get nodes</code> shows both nodes <code>Ready</code>. Blocks are labelled with where they run.</p></aside>
+<aside class="callout note" data-title="Before you start"><p>Load your settings with <code>source work/i00-lab1/internals.env</code> in every Mac terminal, and check that <code>kubectl get nodes</code> shows both nodes <code>Ready</code>. Blocks are labeled with where they run.</p></aside>
 <p>Kubernetes demands three things of a network: every Pod gets its own IP address, all Pods can reach each other without address translation (NAT), and programs on a node can reach the Pods on it. It doesn't say how. That job belongs to a <strong>CNI plugin</strong> (Container Network Interface). Your cluster uses a small one called <code>kindnet</code>.</p>
 <p>Set the scene with Pods on both nodes. Lift the control plane's taint so it can host one:</p>
 <pre data-label="Mac"><code class="language-bash">kubectl taint node internals-control-plane node-role.kubernetes.io/control-plane:NoSchedule-

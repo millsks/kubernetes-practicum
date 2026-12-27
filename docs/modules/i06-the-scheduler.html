@@ -29,7 +29,7 @@
 
   <section class="lesson-section" id="bind">
     <h2>Be the scheduler</h2>
-<aside class="callout note" data-title="Before you start"><p>Load your settings with <code>source work/i00-lab1/internals.env</code> in every Mac terminal, and check that <code>kubectl get nodes</code> shows both nodes <code>Ready</code>. Blocks are labelled with where they run.</p></aside>
+<aside class="callout note" data-title="Before you start"><p>Load your settings with <code>source work/i00-lab1/internals.env</code> in every Mac terminal, and check that <code>kubectl get nodes</code> shows both nodes <code>Ready</code>. Blocks are labeled with where they run.</p></aside>
 <p>The scheduler's entire output is one small API call per Pod, called a <strong>binding</strong>. Take its job:</p>
 <pre data-label="Mac"><code class="language-bash">docker exec internals-control-plane mv /etc/kubernetes/manifests/kube-scheduler.yaml /root/
 docker exec internals-control-plane crictl ps --name kube-scheduler</code></pre>

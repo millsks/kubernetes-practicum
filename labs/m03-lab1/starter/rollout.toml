@@ -7,7 +7,7 @@ max_pods = 0
 min_ready = 0
 
 # Revisions 1 (6.7.0) and 2 (6.7.1) exist and 2 is live. You run `kubectl rollout undo`.
-# What revision number is live afterwards?
+# What revision number is live afterward?
 revision_after_undo = 0
 
 # Does `kubectl scale deploy/podinfo --replicas=6` create a new revision? (true/false)

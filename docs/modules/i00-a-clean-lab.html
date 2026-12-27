@@ -93,7 +93,7 @@
       write them once in a file, then load that file with <code>source</code>. Open a new window without loading the
       file and you're back to your normal setup.</p>
     <aside class="callout warn"><p>Load the file in <strong>every</strong> terminal you use for this track. If a
-      command shows clusters or containers you don't recognise, stop and check the variables first.</p></aside>
+      command shows clusters or containers you don't recognize, stop and check the variables first.</p></aside>
     <div class="runnable" data-predict data-title="Predict: which Docker does this terminal use?">
 <textarea>
 def docker_target(env):
@@ -263,7 +263,7 @@ pixi run grade-live i00-lab1</code></pre>
   {"type": "single", "prompt": "What is a kind \"node\"?", "options": ["A virtual machine on your Mac", "A Docker container running systemd, a kubelet, and containerd", "A Pod", "A process on macOS"], "answer": 1, "explanation": "<p>kind runs each node as a container. It behaves like a small Linux server, which is why you can <code>docker exec</code> into it.</p>"},
   {"type": "single", "prompt": "What does a Colima profile give you?", "options": ["A different color theme", "A second Docker client", "A separate VM with its own Docker, images, and containers", "A Kubernetes namespace"], "answer": 2, "explanation": "<p>Each profile is its own virtual machine, so deleting one can't affect another.</p>"},
   {"type": "single", "prompt": "Both <code>DOCKER_HOST</code> and <code>DOCKER_CONTEXT</code> are set. Which one does docker use?", "options": ["DOCKER_CONTEXT", "DOCKER_HOST", "Neither", "The one set last"], "answer": 1, "explanation": "<p><code>DOCKER_HOST</code> takes precedence, so the lab's file unsets it.</p>"},
-  {"type": "single", "prompt": "You open a new terminal window and <code>kubectl get nodes</code> shows a cluster you don't recognise. Why?", "options": ["The lab was deleted", "kind renamed the cluster", "The variables only exist in the terminal where you loaded them", "The API server is down"], "answer": 2, "explanation": "<p>Environment variables belong to one shell and its children. Run <code>source</code> on the file again.</p>"},
+  {"type": "single", "prompt": "You open a new terminal window and <code>kubectl get nodes</code> shows a cluster you don't recognize. Why?", "options": ["The lab was deleted", "kind renamed the cluster", "The variables only exist in the terminal where you loaded them", "The API server is down"], "answer": 2, "explanation": "<p>Environment variables belong to one shell and its children. Run <code>source</code> on the file again.</p>"},
   {"type": "multi", "prompt": "Which are gone after <code>colima delete internals --data</code>?", "options": ["The cluster", "Images pulled into this VM", "The files in <code>work/</code>", "The VM"], "answer": [0, 1, 3], "explanation": "<p>Your work files live on the Mac, not in the VM.</p>"},
   {"type": "text", "prompt": "Which shell command loads a variables file into the current terminal?", "answer": ["source", "."], "explanation": "<p>Running the file as a program would set the variables in a child shell that exits immediately.</p>"}
 ]}
