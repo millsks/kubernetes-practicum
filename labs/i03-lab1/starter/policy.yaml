@@ -1,0 +1,7 @@
+# TODO: write the expression and its message, then add the binding (see the README).
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: require-owner
+spec:
+  failurePolicy: Fail

@@ -1,0 +1,371 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>I05 · Controllers and Watches · Kubernetes Practicum</title>
+<link rel="stylesheet" href="../assets/css/course.css">
+<script src="../assets/js/curriculum.js"></script>
+<script src="../assets/js/kubelab-src.js"></script>
+<script src="../assets/js/viz.js" defer></script>
+<script src="../assets/js/viz-k8s.js" defer></script>
+<script src="../assets/js/course.js" defer></script>
+</head>
+<body data-root="../" data-module="i05">
+<main class="lesson">
+  <header class="lesson-hero">
+    <p class="eyebrow">Cluster Internals · Level 2 Intermediate · I05</p>
+    <h1>Controllers and Watches</h1>
+    <p class="lede">The API server stores your wishes, and controllers make them come true. In this module you listen to the stream of changes they live on, trip them up in several ways, and then write a controller of your own.</p>
+    <div class="lesson-meta"><span>⏱ ~3.5 hours</span><span>Prerequisites: <a href="i04-etcd.html">I04 etcd</a></span></div>
+    <ul class="objectives">
+      <li>Follow a watch, and explain list-then-watch and <code>410 Gone</code></li>
+      <li>Explain how a controller finds, adopts, and lets go of its objects</li>
+      <li>Say why a deleted object can refuse to disappear</li>
+      <li>Predict what stops when the controller manager does</li>
+      <li>Write a controller for a resource type you invented</li>
+    </ul>
+  </header>
+
+  <section class="lesson-section" id="watch">
+    <h2>The stream they live on</h2>
+<aside class="callout note" data-title="Before you start"><p>Load your settings with <code>source work/i00-lab1/internals.env</code> in every Mac terminal, and check that <code>kubectl get nodes</code> shows both nodes <code>Ready</code>. Blocks are labelled with where they run.</p></aside>
+<p>A controller doesn't poll. It <strong>lists</strong> once to learn the current state, then <strong>watches</strong> from that point. Leave this running in one terminal:</p>
+<pre data-label="Mac"><code class="language-bash">kubectl get configmaps --watch --output-watch-events</code></pre>
+<pre data-label="Mac (second terminal)"><code class="language-bash">kubectl create configmap note --from-literal=text=one
+kubectl patch configmap note -p '{"data":{"text":"two"}}'
+kubectl delete configmap note</code></pre>
+<p>You'll see <code>ADDED</code>, <code>MODIFIED</code>, and <code>DELETED</code>. That's the entire vocabulary. Every controller in the cluster works from streams like this one.</p>
+<p>A watch says where to start with a <code>resourceVersion</code>. Ask for one from long ago:</p>
+<pre data-label="Mac"><code class="language-bash">kubectl get --raw '/api/v1/namespaces/default/configmaps?watch=1&amp;resourceVersion=1'</code></pre>
+<p>If the server no longer has history that old, it answers <code>410</code>, <em>too old resource version</em>. If yours is a young cluster and it still has that history, you'll get a stream instead, so press Ctrl-C. A controller that gets a 410 simply lists again. Nothing is lost, because it acts on <strong>state</strong>, not on individual events.</p>
+  </section>
+
+  <section class="lesson-section" id="anatomy">
+    <h2>Inside a controller</h2>
+<pre class="mermaid">
+flowchart LR
+  A[API server] -->|list, then watch| I[Informer: local copy]
+  I -->|name of a changed object| Q[Work queue]
+  Q --> R[reconcile name]
+  R -->|read| I
+  R -->|create, update, delete| A
+  R -->|failed: try again later| Q
+</pre>
+<div class="scroll"><table>
+<thead><tr><th>Part</th><th>Why it's there</th></tr></thead>
+<tbody>
+<tr><td><strong>Informer</strong></td><td>Keeps a copy in memory, so reads don't load the API server</td></tr>
+<tr><td><strong>Work queue</strong></td><td>Holds only <em>names</em>. Ten changes to one object become one piece of work</td></tr>
+<tr><td><strong>Reconcile</strong></td><td>Looks at the current state and takes one step towards the desired one</td></tr>
+<tr><td><strong>Backoff</strong></td><td>Failed work returns to the queue with a growing delay</td></tr>
+</tbody>
+</table></div>
+<p>The queue holds names and not events on purpose. By the time a worker picks up a name, the object may have changed again, so it always reads the latest state.</p>
+<p>The <strong>controller manager</strong> is dozens of these loops in one process. Here are a few you've already relied on:</p>
+<div class="scroll"><table>
+<thead><tr><th>Controller</th><th>Watches</th><th>Creates or changes</th></tr></thead>
+<tbody>
+<tr><td>Deployment</td><td>Deployments, ReplicaSets</td><td>ReplicaSets</td></tr>
+<tr><td>ReplicaSet</td><td>ReplicaSets, Pods</td><td>Pods</td></tr>
+<tr><td>EndpointSlice</td><td>Services, Pods</td><td>EndpointSlices</td></tr>
+<tr><td>Node lifecycle</td><td>Nodes, Leases</td><td>Taints on silent nodes</td></tr>
+<tr><td>Garbage collector</td><td>Everything with an owner</td><td>Deletes orphans</td></tr>
+</tbody>
+</table></div>
+  </section>
+
+  <section class="lesson-section" id="ownership">
+    <h2>How it knows what's its own</h2>
+<pre data-label="Mac"><code class="language-bash">kubectl create deployment web --image=nginx:1.27-alpine --replicas=2
+kubectl rollout status deployment web
+kubectl get pods --show-labels</code></pre>
+<p>A ReplicaSet finds its Pods in two ways. A <strong>label selector</strong> finds candidates, and an <strong>ownerReference</strong> on each Pod records who its controller is. Take one Pod's label away. <strong>Predict:</strong> how many Pods will there be?</p>
+<pre data-label="Mac"><code class="language-bash">POD=$(kubectl get pods -l app=web -o name | head -1)
+kubectl label $POD app=lost --overwrite
+kubectl get pods --show-labels
+kubectl get $POD -o jsonpath='{.metadata.ownerReferences}'</code></pre>
+<p>Three. The ReplicaSet <em>released</em> the Pod, removed its ownerReference, and made a replacement. The lost Pod still runs, but nobody looks after it. Now give the label back, and predict again:</p>
+<pre data-label="Mac"><code class="language-bash">kubectl label $POD app=web --overwrite
+kubectl get pods --show-labels</code></pre>
+<p>Two again. The ReplicaSet <em>adopted</em> the stray, found it had three, and deleted one.</p>
+<aside class="callout pro"><p>This is a handy trick in production. Remove a misbehaving Pod's label and it leaves its Service and its ReplicaSet, but keeps running so that you can examine it.</p></aside>
+  </section>
+
+  <section class="lesson-section" id="finalizers">
+    <h2>Why won't it delete?</h2>
+<p>Deleting has two stages when an object has <strong>finalizers</strong>. A finalizer is a note that says "I still have cleanup to do". Make one that nobody will ever remove:</p>
+<pre data-label="Mac"><code class="language-bash">kubectl create configmap stuck
+kubectl patch configmap stuck --type merge -p '{"metadata":{"finalizers":["example.com/wait"]}}'
+kubectl delete configmap stuck --wait=false
+kubectl get configmap stuck -o yaml</code></pre>
+<p>It's still there, now with a <code>deletionTimestamp</code>. The API server is waiting for whoever owns <code>example.com/wait</code> to finish and remove the note. Do it yourself:</p>
+<pre data-label="Mac"><code class="language-bash">kubectl patch configmap stuck --type merge -p '{"metadata":{"finalizers":null}}'
+kubectl get configmap stuck</code></pre>
+<aside class="callout warn"><p>On real systems, a stuck object means that its controller is broken or gone. Find that controller first. Removing a finalizer by hand skips the cleanup, and can leave behind things like cloud disks that you go on paying for.</p></aside>
+  </section>
+
+  <section class="lesson-section" id="break-it">
+    <h2>Break it: nobody at the wheel</h2>
+<p>Stop the controller manager, then delete things. <strong>Predict</strong> what's left after each command:</p>
+<pre data-label="Mac"><code class="language-bash">docker exec internals-control-plane mv /etc/kubernetes/manifests/kube-controller-manager.yaml /root/
+docker exec internals-control-plane crictl ps --name kube-controller-manager</code></pre>
+<p>When the list is empty:</p>
+<pre data-label="Mac"><code class="language-bash">kubectl delete pod -l app=web
+kubectl get replicaset,pods
+kubectl delete deployment web
+kubectl get deployment,replicaset</code></pre>
+<p>The Pods weren't replaced, though the ReplicaSet still claims to have them: its <code>status</code> is only what a controller last wrote. The Deployment is gone, but its ReplicaSet is <strong>orphaned</strong>, because garbage collection is a controller too. Bring it back:</p>
+<pre data-label="Mac"><code class="language-bash">docker exec internals-control-plane mv /root/kube-controller-manager.yaml /etc/kubernetes/manifests/
+kubectl get replicaset --watch</code></pre>
+<p>Give a restarted scheduler or controller manager about 20 seconds before you judge the result: it has to take back its leader Lease first. Then the orphan disappears. Nobody replayed your commands: the garbage collector simply compared the state with the rules. Press Ctrl-C when you've seen it.</p>
+<pre data-label="Mac"><code class="language-bash">kubectl -n kube-system get lease kube-controller-manager -o yaml</code></pre>
+<p>See <code>leaseTransitions</code>: it counts how often leadership has changed hands. The holder must renew within <code>leaseDurationSeconds</code>, which is 15. A successor has to wait for the old Lease to run out, and that's the pause you just sat through.</p>
+  </section>
+
+  <section class="lesson-section" id="own">
+    <h2>A resource type of your own</h2>
+<p>A <strong>CustomResourceDefinition</strong> (CRD) teaches the API server a new kind. You get storage, validation, RBAC, and watches for free. What you don't get is any behaviour. Save this as <code>work/crd.yaml</code>:</p>
+<pre><code class="language-yaml">apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata: {name: reminders.example.com}
+spec:
+  group: example.com
+  scope: Namespaced
+  names: {plural: reminders, singular: reminder, kind: Reminder}
+  versions:
+    - name: v1
+      served: true
+      storage: true
+      schema:
+        openAPIV3Schema:
+          type: object
+          properties:
+            spec:
+              type: object
+              required: [text]
+              properties:
+                text: {type: string, minLength: 1}</code></pre>
+<pre data-label="Mac"><code class="language-bash">kubectl apply -f work/crd.yaml
+kubectl wait --for=condition=Established crd/reminders.example.com
+kubectl create -f - &lt;&lt;'EOF'
+{"apiVersion":"example.com/v1","kind":"Reminder","metadata":{"name":"tea"},"spec":{"text":"drink it"}}
+EOF
+kubectl get reminders
+kubectl explain reminder.spec
+kubectl delete -f work/crd.yaml</code></pre>
+<p>It's stored, and nothing happens, because no controller cares about Reminders. In the lab you write the other half. CRD plus controller is the <strong>operator pattern</strong>, and it's how databases, certificates, and whole platforms run on Kubernetes.</p>
+  </section>
+
+  <section class="lesson-section" id="practice">
+    <h2>Practice</h2>
+<div class="exercise" data-id="i05-e1" data-title="Keep a local copy">
+<div class="exercise-prompt"><p>An informer applies events to its copy. Write <code>apply_event(cache, event)</code>. <code>event</code> has a <code>type</code> and an <code>object</code> with a <code>name</code>. Update the dict <code>cache</code>, which maps names to objects, and return <code>True</code> if it changed. A repeated event changes nothing, and deleting an unknown name isn't an error.</p></div>
+<textarea class="starter">
+def apply_event(cache, event):
+    ...
+</textarea>
+<script type="text/x-python" class="tests">
+def test_story():
+    cache = {}
+    one = {"name": "note", "text": "one"}
+    two = {"name": "note", "text": "two"}
+    assert apply_event(cache, {"type": "ADDED", "object": one}) is True
+    assert apply_event(cache, {"type": "ADDED", "object": one}) is False, "a repeat changes nothing"
+    assert apply_event(cache, {"type": "MODIFIED", "object": two}) is True
+    assert cache == {"note": two}
+    assert apply_event(cache, {"type": "DELETED", "object": two}) is True
+    assert apply_event(cache, {"type": "DELETED", "object": two}) is False
+    assert cache == {}
+</script>
+<details class="hint"><summary>Hint</summary><p>Treat <code>ADDED</code> and <code>MODIFIED</code> the same: store the object if it differs.</p></details>
+<details class="solution"><summary>Show solution</summary><pre><code class="language-python">def apply_event(cache, event):
+    obj = event["object"]
+    name = obj["name"]
+    if event["type"] == "DELETED":
+        return cache.pop(name, None) is not None
+    if cache.get(name) == obj:
+        return False
+    cache[name] = obj
+    return True</code></pre></details>
+</div>
+<div class="exercise" data-id="i05-e2" data-title="A queue of names">
+<div class="exercise-prompt"><p>Complete the queue. <code>add</code> ignores a name that's already waiting. <code>get</code> returns the oldest name, or <code>None</code> when it's empty. After a <code>get</code>, the same name may be added again.</p></div>
+<textarea class="starter">
+class WorkQueue:
+    def __init__(self):
+        ...
+
+    def add(self, name):
+        ...
+
+    def get(self):
+        ...
+</textarea>
+<script type="text/x-python" class="tests">
+def test_order_and_duplicates():
+    q = WorkQueue()
+    for name in ["a", "b", "a", "a"]:
+        q.add(name)
+    assert [q.get(), q.get(), q.get()] == ["a", "b", None], "ten changes to one object are one piece of work"
+
+def test_can_return():
+    q = WorkQueue()
+    q.add("a")
+    q.get()
+    q.add("a")
+    assert q.get() == "a"
+</script>
+<details class="hint"><summary>Hint</summary><p>A dict keeps insertion order and ignores duplicates.</p></details>
+<details class="solution"><summary>Show solution</summary><pre><code class="language-python">class WorkQueue:
+    def __init__(self):
+        self.waiting = {}
+
+    def add(self, name):
+        self.waiting.setdefault(name, None)
+
+    def get(self):
+        if not self.waiting:
+            return None
+        name = next(iter(self.waiting))
+        del self.waiting[name]
+        return name</code></pre></details>
+</div>
+<div class="exercise" data-id="i05-e3" data-title="Mine, yours, or up for grabs">
+<div class="exercise-prompt"><p>A ReplicaSet meets a Pod. Write <code>claim(selector, uid, pod)</code>. The Pod's owner is the <code>uid</code> of the first <code>ownerReferences</code> entry with <code>controller: True</code>, if any. Return <code>"keep"</code> if it's mine and the labels match, <code>"release"</code> if it's mine and they don't, <code>"adopt"</code> if it has no owner and they match, and <code>"ignore"</code> otherwise.</p></div>
+<textarea class="starter">
+def claim(selector, uid, pod):
+    ...
+</textarea>
+<script type="text/x-python" class="tests">
+def pod(labels, owner=None):
+    refs = [{"uid": owner, "controller": True}] if owner else []
+    return {"metadata": {"labels": labels, "ownerReferences": refs}}
+
+SEL = {"app": "web"}
+
+def test_keep():
+    assert claim(SEL, "me", pod({"app": "web", "x": "1"}, "me")) == "keep"
+
+def test_release():
+    assert claim(SEL, "me", pod({"app": "lost"}, "me")) == "release"
+
+def test_adopt():
+    assert claim(SEL, "me", pod({"app": "web"})) == "adopt"
+
+def test_ignore():
+    assert claim(SEL, "me", pod({"app": "web"}, "other")) == "ignore", "never steal another controller's Pod"
+    assert claim(SEL, "me", pod({"app": "db"})) == "ignore"
+</script>
+<details class="hint"><summary>Hint</summary><p>Work out <code>owner</code> and <code>matches</code> first. The rest is four cases.</p></details>
+<details class="solution"><summary>Show solution</summary><pre><code class="language-python">def claim(selector, uid, pod):
+    meta = pod["metadata"]
+    labels = meta.get("labels") or {}
+    matches = all(labels.get(k) == v for k, v in selector.items())
+    owner = next((r["uid"] for r in meta.get("ownerReferences") or [] if r.get("controller")), None)
+    if owner == uid:
+        return "keep" if matches else "release"
+    if owner is None and matches:
+        return "adopt"
+    return "ignore"</code></pre></details>
+</div>
+  </section>
+
+  <section class="lesson-section" id="mini-project">
+    <h2>Lab: write a real controller</h2>
+<div class="project-box">
+<div class="widget-head"><span class="w-kind">Lab i05-lab1</span><span class="w-title">Write a real controller</span></div>
+<div class="widget-body">
+<p>Invent a kind called <code>Greeting</code>, and write the controller that turns each one into a ConfigMap. You write the CRD and the <code>reconcile</code> function. The runner that connects it to your cluster is provided.</p>
+<pre data-label="Mac"><code class="language-bash">pixi run start i05-lab1
+pixi run grade i05-lab1
+pixi run grade-live i05-lab1</code></pre>
+<ul class="checklist" data-id="i05-lab1">
+<li><code>crd.yaml</code> defines <code>Greeting</code> and rejects one without a message</li>
+<li><code>reconcile()</code> creates, repairs, leaves alone, or refuses, as specified</li>
+<li>Deleting a Greeting removes its ConfigMap, with no code from you</li>
+<li>A second pass changes nothing</li>
+<li><code>pixi run grade i05-lab1</code> passes</li>
+</ul>
+<p><strong>Stretch:</strong> add a <code>status</code> subresource, and have the controller report what it did.</p>
+</div>
+</div>
+  </section>
+
+  <section class="lesson-section" id="quiz">
+    <h2>Quiz</h2>
+<div class="quiz" data-id="i05-quiz">
+<script type="application/json">
+{"title": "Controllers quiz", "passScore": 0.7, "questions": [
+  {"type": "single", "prompt": "Why does a controller list before it watches?", "options": ["To warm up a cache on disk", "To learn the current state and the point to watch from", "Because watch needs a password", "To delete old objects"], "answer": 1, "explanation": "<p>The list returns a <code>resourceVersion</code>, and the watch starts there.</p>"},
+  {"type": "single", "prompt": "A watch returns <code>410 Gone</code>. What should a controller do?", "options": ["Exit", "List again and start a new watch", "Delete its objects", "Wait an hour"], "answer": 1, "explanation": "<p>The history it asked for is gone. Current state is all it needs.</p>"},
+  {"type": "single", "prompt": "Why does the work queue hold names, not events?", "options": ["Names are shorter", "The worker always reads the latest state, and repeats collapse into one", "Events are secret", "etcd requires it"], "answer": 1, "explanation": "<p>That's what level-triggered means in practice.</p>"},
+  {"type": "single", "prompt": "You change a Pod's label so its ReplicaSet no longer matches it. What happens?", "options": ["The Pod is deleted", "The Pod keeps running without an owner, and a replacement is created", "Nothing", "The ReplicaSet is deleted"], "answer": 1, "explanation": "<p>It's released, and the count is then one short.</p>"},
+  {"type": "single", "prompt": "An object has a <code>deletionTimestamp</code> but won't go away. Why?", "options": ["etcd is full", "A finalizer hasn't been removed", "kubectl is out of date", "It has no labels"], "answer": 1, "explanation": "<p>Some controller still has cleanup to do, or that controller is gone.</p>"},
+  {"type": "multi", "prompt": "With the controller manager stopped, which still happen?", "options": ["A deleted Pod is replaced", "<code>kubectl create</code> stores an object", "A crashed container is restarted", "A deleted Deployment's ReplicaSet is cleaned up"], "answer": [1, 2], "explanation": "<p>Storing is the API server's job, and restarting containers is the kubelet's.</p>"},
+  {"type": "single", "prompt": "What do you get from a CRD on its own?", "options": ["A running application", "Storage and validation for a new kind, but no behaviour", "A new scheduler", "A new namespace"], "answer": 1, "explanation": "<p>Behaviour comes from a controller.</p>"},
+  {"type": "text", "prompt": "What's the pattern called when you combine a CRD with a controller? (one word)", "answer": ["operator", "the operator pattern", "operator pattern"], "explanation": "<p>Operators put an expert's knowledge of one application into a control loop.</p>"}
+]}
+</script>
+</div>
+  </section>
+
+  <section class="lesson-section" id="recap">
+    <h2>Recap</h2>
+<ul>
+<li>List, then watch. On <code>410</code>, list again.</li>
+<li>Informer, queue of names, reconcile, retry with backoff.</li>
+<li>Selectors find candidates. ownerReferences record the owner.</li>
+<li>Finalizers delay deletion until cleanup is done.</li>
+<li>Status is a report from a controller, so it can be out of date.</li>
+</ul>
+<div class="flashcards" data-title="Controllers and watches">
+<script type="application/json">
+[
+ {
+  "front": "Informer",
+  "back": "Keeps an in-memory copy of a kind, fed by list and watch."
+ },
+ {
+  "front": "ownerReference",
+  "back": "Points from a child to its owner. Drives garbage collection."
+ },
+ {
+  "front": "Adopt and release",
+  "back": "What a controller does when labels start or stop matching."
+ },
+ {
+  "front": "Finalizer",
+  "back": "A note that blocks deletion until someone's cleanup is done."
+ },
+ {
+  "front": "<code>410 Gone</code>",
+  "back": "The watch's starting point is too old. List again."
+ },
+ {
+  "front": "CRD",
+  "back": "Teaches the API server a new kind."
+ },
+ {
+  "front": "Operator",
+  "back": "A CRD plus a controller."
+ },
+ {
+  "front": "Lease duration for the controller manager",
+  "back": "15 seconds by default. A successor waits for it to run out."
+ }
+]
+</script>
+</div>
+<h3>Going further</h3>
+<ul>
+<li><a href="https://kubernetes.io/docs/concepts/architecture/controller/">Kubernetes: Controllers</a></li>
+<li><a href="https://kubernetes.io/docs/reference/using-api/api-concepts/#efficient-detection-of-changes">Kubernetes: Efficient detection of changes</a></li>
+<li><a href="https://kubernetes.io/docs/concepts/extend-kubernetes/api-extension/custom-resources/">Kubernetes: Custom resources</a></li>
+<li><a href="https://kubernetes.io/docs/concepts/overview/working-with-objects/finalizers/">Kubernetes: Finalizers</a></li>
+<li>Next: <a href="i06-the-scheduler.html">I06 The Scheduler</a>, the first Advanced module</li>
+</ul>
+  </section>
+</main>
+</body>
+</html>

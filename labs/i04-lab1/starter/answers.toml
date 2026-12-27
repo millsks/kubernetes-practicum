@@ -1,0 +1,16 @@
+# Answer from your own restore. Text is compared without regard to case or extra spaces.
+
+# Did the ConfigMap "before", deleted after the snapshot, come back? "yes" or "no"
+deleted_after_snapshot_returned = ""
+
+# Did the ConfigMap "after", created after the snapshot, survive? "yes" or "no"
+created_after_snapshot_survived = ""
+
+# Did the nginx containers that were running stop during the restore? "yes" or "no"
+running_containers_stopped = ""
+
+# The metadata field that shows etcd's revision for an object.
+revision_field = ""
+
+# Could you read the Secret's password in etcd? "yes" or "no"
+secret_readable = ""

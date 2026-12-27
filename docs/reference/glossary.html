@@ -21,17 +21,24 @@
   <section class="lesson-section" id="terms">
     <h2>Terms</h2>
     <dl>
+      <dt id="term-admission">Admission</dt><dd>Checkpoints that can change or refuse an object after authorization and before storage. <a href="../modules/i03-the-api-server.html#admission">I03</a></dd>
       <dt id="term-api-server">API server</dt><dd>The cluster's front door: authenticates, authorises, validates, and stores every object, and serves watches. The only component that talks to etcd. <a href="../modules/m01-how-kubernetes-thinks.html#architecture">M01</a></dd>
+      <dt id="term-binding">Binding</dt><dd>The API call that assigns a Pod to a node. <a href="../modules/i06-the-scheduler.html#bind">I06</a></dd>
       <dt id="term-cgroup">Cgroup</dt><dd>A kernel group that limits CPU, memory, and process count. <a href="../modules/i02-containers-without-kubernetes.html#cgroups">I02</a></dd>
+      <dt id="term-clusterip">ClusterIP</dt><dd>A Service's virtual address. It exists only in packet rules on each node. <a href="../modules/i09-services-and-dns.html#nowhere">I09</a></dd>
+      <dt id="term-cni">CNI</dt><dd>Container Network Interface: how a runtime asks a plugin to connect a Pod to the network. <a href="../modules/i08-pod-networking.html#cni">I08</a></dd>
       <dt id="term-container-runtime">Container runtime</dt><dd>Software that pulls images and runs containers; containerd inside kind nodes. The kubelet talks to it over CRI. <a href="../modules/m00-mac-lab.html#runtimes">M00</a></dd>
       <dt id="term-context">Context</dt><dd>A named cluster, user, and default namespace in your kubeconfig. kubectl always uses the current one. <a href="../modules/m00-mac-lab.html#create">M00</a></dd>
       <dt id="term-controller">Controller</dt><dd>A loop that observes desired and actual state for one kind of object, and acts to close the gap. <a href="../modules/m01-how-kubernetes-thinks.html#controllers">M01</a></dd>
       <dt id="term-crashloopbackoff">CrashLoopBackOff</dt><dd>A container keeps exiting and the kubelet is waiting, with growing delays, before restarting it. A symptom, not a cause. <a href="../modules/m02-pods.html#lifecycle">M02</a></dd>
       <dt id="term-cri">CRI</dt><dd>Container Runtime Interface: the gRPC API between the kubelet and a runtime. <a href="../modules/m00-mac-lab.html#runtimes">M00</a></dd>
       <dt id="term-cronjob">CronJob</dt><dd>Creates Jobs on a schedule. <a href="../modules/m03-deployments-and-workloads.html#jobs">M03</a></dd>
+      <dt id="term-crd">CustomResourceDefinition</dt><dd>Teaches the API server a new kind of object. <a href="../modules/i05-controllers.html#own">I05</a></dd>
       <dt id="term-daemonset">DaemonSet</dt><dd>Runs one Pod on every matching node. <a href="../modules/m03-deployments-and-workloads.html#other-controllers">M03</a></dd>
       <dt id="term-deployment">Deployment</dt><dd>Manages ReplicaSets to run stateless replicas and roll between versions. <a href="../modules/m03-deployments-and-workloads.html#deployment">M03</a></dd>
+      <dt id="term-endpointslice">EndpointSlice</dt><dd>The current list of Pod addresses behind a Service. <a href="../modules/i09-services-and-dns.html#chain">I09</a></dd>
       <dt id="term-etcd">etcd</dt><dd>The consistent key-value store holding all cluster state. <a href="../modules/m01-how-kubernetes-thinks.html#architecture">M01</a></dd>
+      <dt id="term-finalizer">Finalizer</dt><dd>A note on an object that delays its deletion until some cleanup is done. <a href="../modules/i05-controllers.html#finalizers">I05</a></dd>
       <dt id="term-init-container">Init container</dt><dd>Runs to completion before the app containers start. With <code>restartPolicy: Always</code> it becomes a native sidecar. <a href="../modules/m02-pods.html#multi-container">M02</a></dd>
       <dt id="term-job">Job</dt><dd>Runs Pods until a number of them succeed, with retries and deadlines. <a href="../modules/m03-deployments-and-workloads.html#jobs">M03</a></dd>
       <dt id="term-kind">kind</dt><dd>Kubernetes IN Docker: a tool that runs each cluster node as a container. <a href="../modules/m00-mac-lab.html#kind-config">M00</a></dd>
@@ -43,13 +50,17 @@
       <dt id="term-namespace-linux">Namespace (Linux)</dt><dd>A private copy of one kind of system resource, such as process IDs or the network. Not the same as a Kubernetes namespace. <a href="../modules/i02-containers-without-kubernetes.html#namespaces">I02</a></dd>
       <dt id="term-sidecar">Native sidecar</dt><dd>An init container with <code>restartPolicy: Always</code> that runs alongside the app. <a href="../modules/m02-pods.html#multi-container">M02</a></dd>
       <dt id="term-oomkilled">OOMKilled</dt><dd>A container went over its memory limit and the kernel killed it (exit code 137). <a href="../modules/m02-pods.html#resources">M02</a></dd>
+      <dt id="term-overlay">Overlay network</dt><dd>Carries Pod packets wrapped inside node packets. <a href="../modules/i08-pod-networking.html#packet">I08</a></dd>
       <dt id="term-pause">Pause container</dt><dd>Holds a Pod's shared namespaces open. <a href="../modules/i02-containers-without-kubernetes.html#pause">I02</a></dd>
       <dt id="term-pod">Pod</dt><dd>One or more containers scheduled together, sharing an IP and volumes. <a href="../modules/m02-pods.html#anatomy">M02</a></dd>
       <dt id="term-probe">Probe</dt><dd>A health check: startup (has it booted?), readiness (may it get traffic?), liveness (is it wedged?). <a href="../modules/m02-pods.html#probes">M02</a></dd>
       <dt id="term-qos">QoS class</dt><dd>Guaranteed, Burstable, or BestEffort, derived from requests and limits; decides eviction order. <a href="../modules/m02-pods.html#resources">M02</a></dd>
+      <dt id="term-quorum">Quorum</dt><dd>More than half of all etcd members. Needed for every write. <a href="../modules/i10-high-availability.html#raft">I10</a></dd>
+      <dt id="term-rbac">RBAC</dt><dd>Role-based access control: Roles list allowed actions, and bindings grant them. <a href="../modules/i03-the-api-server.html#rbac">I03</a></dd>
       <dt id="term-reconcile">Reconcile loop</dt><dd>Observe, diff, act, repeat. <a href="../modules/m01-how-kubernetes-thinks.html#controllers">M01</a></dd>
       <dt id="term-replicaset">ReplicaSet</dt><dd>Keeps a number of identical Pods running. Managed by a Deployment. <a href="../modules/m03-deployments-and-workloads.html#why">M03</a></dd>
       <dt id="term-request-limit">Request and limit</dt><dd>A request reserves capacity for scheduling; a limit caps usage at runtime. <a href="../modules/m02-pods.html#resources">M02</a></dd>
+      <dt id="term-resourceversion">resourceVersion</dt><dd>The etcd revision of an object's last change. Used to detect stale updates and to start watches. <a href="../modules/i04-etcd.html#revisions">I04</a></dd>
       <dt id="term-rolling-update">Rolling update</dt><dd>Replacing Pods gradually, bounded by maxSurge and maxUnavailable. <a href="../modules/m03-deployments-and-workloads.html#rolling">M03</a></dd>
       <dt id="term-runc">runc</dt><dd>The low-level runtime that sets up a container from an OCI bundle, starts it, and exits. <a href="../modules/i02-containers-without-kubernetes.html#runc">I02</a></dd>
       <dt id="term-scheduler">Scheduler</dt><dd>Assigns each unscheduled Pod to a node by filtering and scoring. <a href="../modules/m01-how-kubernetes-thinks.html#journey">M01</a></dd>
@@ -57,6 +68,9 @@
       <dt id="term-spec-status">spec and status</dt><dd>Desired state (written by you) and observed state (written by the system). <a href="../modules/m01-how-kubernetes-thinks.html#objects">M01</a></dd>
       <dt id="term-statefulset">StatefulSet</dt><dd>Runs replicas with stable names, stable DNS, and a volume each. <a href="../modules/m03-deployments-and-workloads.html#other-controllers">M03</a></dd>
       <dt id="term-static-pod">Static Pod</dt><dd>A Pod the kubelet runs from a file on the node, without the API server. <a href="../modules/i01-map-the-cluster.html#static-pods">I01</a></dd>
+      <dt id="term-taint">Taint and toleration</dt><dd>A taint keeps Pods off a node. A toleration lets a Pod accept it. <a href="../modules/i06-the-scheduler.html#steer">I06</a></dd>
+      <dt id="term-veth">veth pair</dt><dd>A virtual cable that joins a Pod's network namespace to its node. <a href="../modules/i08-pod-networking.html#veth">I08</a></dd>
+      <dt id="term-watch">Watch</dt><dd>A stream of changes from the API server, starting at a given resourceVersion. <a href="../modules/i05-controllers.html#watch">I05</a></dd>
     </dl>
   </section>
 </main>

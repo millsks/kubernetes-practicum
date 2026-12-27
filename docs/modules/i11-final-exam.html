@@ -1,0 +1,260 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>I11 · The Final Exam · Kubernetes Practicum</title>
+<link rel="stylesheet" href="../assets/css/course.css">
+<script src="../assets/js/curriculum.js"></script>
+<script src="../assets/js/kubelab-src.js"></script>
+<script src="../assets/js/viz.js" defer></script>
+<script src="../assets/js/viz-k8s.js" defer></script>
+<script src="../assets/js/course.js" defer></script>
+</head>
+<body data-root="../" data-module="i11">
+<main class="lesson">
+  <header class="lesson-hero">
+    <p class="eyebrow">Cluster Internals · Level 4 Pro · I11</p>
+    <h1>The Final Exam</h1>
+    <p class="lede">Ten broken clusters. No hints about which part failed. You'll get the same thing you'd get in real life, which is somebody saying "it doesn't work". You have everything you need.</p>
+    <div class="lesson-meta"><span>⏱ ~4 hours or more, in as many sittings as you like</span><span>Prerequisites: every earlier module, and a healthy <code>internals</code> cluster</span></div>
+    <ul class="objectives">
+      <li>Turn a vague complaint into a precise symptom</li>
+      <li>Find the failed component by halving the problem</li>
+      <li>Prove the cause before you change anything</li>
+      <li>Repair ten faults, and show that the cluster is healthy again</li>
+    </ul>
+  </header>
+
+  <section class="lesson-section" id="method">
+    <h2>A method that works when you're stuck</h2>
+<p>Experts aren't faster because they've memorised every fault. They ask questions that rule out half the system at a time.</p>
+<ol>
+<li><strong>Say the symptom exactly.</strong> "The site is down" isn't a symptom. "New Pods in one namespace never appear" is.</li>
+<li><strong>Find the last step that worked.</strong> The fault is in the next one.</li>
+<li><strong>Ask who owns that step,</strong> and check that component.</li>
+<li><strong>Prove it.</strong> Find a log line, a condition, or a comparison that would look different if you were wrong.</li>
+<li><strong>Change one thing,</strong> and check that the symptom is gone.</li>
+</ol>
+<p>This is the chain you've built up over eleven modules. When something is stuck, find where:</p>
+<div class="scroll"><table>
+<thead><tr><th>Step</th><th>Owner</th><th>Quick check</th><th>Module</th></tr></thead>
+<tbody>
+<tr><td>kubectl gets an answer</td><td>API server, etcd</td><td><code>kubectl get --raw '/readyz?verbose'</code>, <code>crictl ps -a</code></td><td>I03, I04</td></tr>
+<tr><td>The object is accepted</td><td>Authorization, admission</td><td>Read the error, or the events</td><td>I03</td></tr>
+<tr><td>Pods are created</td><td>Controller manager</td><td><code>kubectl get deployment,replicaset,pod</code>, then <code>kubectl describe replicaset</code></td><td>I05</td></tr>
+<tr><td>Pods get a node</td><td>Scheduler</td><td><code>kubectl describe pod</code>: an event, or silence?</td><td>I06</td></tr>
+<tr><td>The node is ready</td><td>kubelet, runtime, CNI</td><td>The <code>Ready</code> condition: False or Unknown?</td><td>I07, I08</td></tr>
+<tr><td>Containers start</td><td>kubelet, containerd</td><td><code>kubectl describe pod</code>, <code>kubectl logs</code></td><td>I02, I07</td></tr>
+<tr><td>Pods reach Pods</td><td>CNI, routes</td><td><code>ping</code> by Pod IP</td><td>I08</td></tr>
+<tr><td>The Service works</td><td>Selector, kube-proxy</td><td>EndpointSlice against the kernel's rules</td><td>I09</td></tr>
+<tr><td>The name resolves</td><td>CoreDNS, <code>resolv.conf</code></td><td>By IP and by name</td><td>I09</td></tr>
+</tbody>
+</table></div>
+  </section>
+
+  <section class="lesson-section" id="warmup">
+    <h2>Warm up without a cluster</h2>
+<p>The blackout simulator from I01 is back. This time, work <em>backwards</em>: pick a job, and name every component whose failure would stop it. Then check yourself.</p>
+<div class="viz" data-viz="blackout"></div>
+<p>Now three cases on paper. Decide what you'd check first, then reveal.</p>
+<p><strong>Case A.</strong> A new Deployment shows <code>0/3</code>. There's a ReplicaSet, but no Pods. The scheduler is fine.</p>
+<details class="reveal"><summary>Reveal</summary><p>Creating Pods is the ReplicaSet controller's job. Run <code>kubectl describe replicaset</code>. A <code>FailedCreate</code> event means that the controller tried and something refused, such as a quota or a policy. Silence means that the controller isn't running.</p></details>
+<p><strong>Case B.</strong> One application times out for about half of its requests.</p>
+<details class="reveal"><summary>Reveal</summary><p>Half suggests one bad endpoint out of two. Compare the EndpointSlice with the running Pods, then call each Pod IP directly. If only the Pod on one node fails, look at that node's routes.</p></details>
+<p><strong>Case C.</strong> Everything that was running is fine. Everything you deploy now stays <code>Pending</code>, with no events, in every namespace.</p>
+<details class="reveal"><summary>Reveal</summary><p>Pods exist, so the API server and controllers work. A silent Pending means that nobody is looking: the scheduler.</p></details>
+  </section>
+
+  <section class="lesson-section" id="rules">
+    <h2>How the exam works</h2>
+<p>Start from a healthy two-node <code>internals</code> cluster, with your settings loaded:</p>
+<pre data-label="Mac"><code class="language-bash">source work/i00-lab1/internals.env
+kubectl get nodes
+pixi run start i11-lab1
+pixi run python work/i11-lab1/exam.py check</code></pre>
+<p>The first check sets up a small shop application in a namespace called <code>exam</code>, and tests the whole chain, from creating a Deployment to calling a Service by name. When it passes, begin:</p>
+<pre data-label="Mac"><code class="language-bash">pixi run python work/i11-lab1/exam.py start 1
+pixi run python work/i11-lab1/exam.py check
+pixi run python work/i11-lab1/exam.py reset 1</code></pre>
+<div class="scroll"><table>
+<thead><tr><th>Command</th><th>What it does</th></tr></thead>
+<tbody>
+<tr><td><code>start N</code></td><td>Breaks the cluster in one way and prints the complaint you'd hear</td></tr>
+<tr><td><code>check</code></td><td>Tests the whole chain. It says what fails, not why</td></tr>
+<tr><td><code>reset N</code></td><td>Undoes the fault, if you want to give up or start again</td></tr>
+<tr><td><code>status</code></td><td>Shows which scenario is active</td></tr>
+</tbody>
+</table></div>
+<p>For each scenario, find the cause, repair it by hand, and run <code>check</code> until it passes. Then write down the component and your evidence in <code>answers.toml</code>.</p>
+<aside class="callout note"><p>The scenarios are stored in an encoded file so that you don't see the answers by accident. They only run commands against the <code>internals</code> cluster, and <code>exam.py</code> refuses to start if kubectl points anywhere else. To see exactly what one does, run <code>exam.py reveal N</code>. That's also the answer, so save it for afterwards.</p></aside>
+<aside class="callout tip"><p>Set a timer for 20 minutes per scenario. When it rings, don't reset. Write down what you've <em>ruled out</em>, take a break, and look at the owner table again.</p></aside>
+  </section>
+
+  <section class="lesson-section" id="practice">
+    <h2>Practice</h2>
+<div class="exercise" data-id="i11-e1" data-title="Write the triage">
+<div class="exercise-prompt"><p>Write <code>triage(facts)</code>, which returns the first suspect. <code>facts</code> is a dict of booleans. Check in this order, and treat a missing fact as <code>True</code>: <code>api_answers</code> → <code>"api server or etcd"</code>, <code>nodes_ready</code> → <code>"node"</code>, <code>pods_created</code> → <code>"controller manager or admission"</code>, <code>pods_assigned</code> → <code>"scheduler"</code>, <code>pods_running</code> → <code>"kubelet or runtime"</code>, <code>pod_ip_works</code> → <code>"pod network"</code>, <code>service_ip_works</code> → <code>"service or kube-proxy"</code>, <code>name_works</code> → <code>"dns"</code>. If all are true, return <code>"application"</code>.</p></div>
+<textarea class="starter">
+def triage(facts):
+    ...
+</textarea>
+<script type="text/x-python" class="tests">
+def test_healthy():
+    assert triage({}) == "application"
+
+def test_first_failure_wins():
+    assert triage({"pods_running": False, "name_works": False}) == "kubelet or runtime"
+    assert triage({"api_answers": False, "nodes_ready": False}) == "api server or etcd"
+
+def test_each():
+    assert triage({"pods_assigned": False}) == "scheduler"
+    assert triage({"service_ip_works": False, "name_works": False}) == "service or kube-proxy"
+    assert triage({"name_works": False}) == "dns"
+</script>
+<details class="hint"><summary>Hint</summary><p>It's the pattern from the very first exercise in I01: an ordered list, and the first step that failed.</p></details>
+<details class="solution"><summary>Show solution</summary><pre><code class="language-python">def triage(facts):
+    chain = [
+        ("api_answers", "api server or etcd"),
+        ("nodes_ready", "node"),
+        ("pods_created", "controller manager or admission"),
+        ("pods_assigned", "scheduler"),
+        ("pods_running", "kubelet or runtime"),
+        ("pod_ip_works", "pod network"),
+        ("service_ip_works", "service or kube-proxy"),
+        ("name_works", "dns"),
+    ]
+    return next((suspect for fact, suspect in chain if not facts.get(fact, True)), "application")</code></pre></details>
+</div>
+<div class="exercise" data-id="i11-e2" data-title="The best next question">
+<div class="exercise-prompt"><p>You have a set of <code>suspects</code> and some <code>checks</code>. Each check maps a name to the set of suspects it would <em>clear</em> if it passes. Write <code>best_check(suspects, checks)</code> that returns the check that splits the suspects most evenly: the one whose number of cleared suspects is closest to half of them. Break ties by name. Ignore checks that would clear none of them or all of them, and return <code>None</code> if nothing useful is left.</p></div>
+<textarea class="starter">
+def best_check(suspects, checks):
+    ...
+</textarea>
+<script type="text/x-python" class="tests">
+SUSPECTS = {"dns", "proxy", "selector", "app"}
+CHECKS = {
+    "call by service ip": {"proxy", "selector", "app"},
+    "call by pod ip": {"app"},
+    "endpoints are listed": {"selector", "scheduler"},
+    "call by pod ip and list endpoints": {"app", "selector"},
+    "reboot everything": set(),
+}
+
+def test_halves():
+    assert best_check(SUSPECTS, CHECKS) == "call by pod ip and list endpoints"
+
+def test_tie_by_name():
+    assert best_check({"dns", "proxy"}, {"b": {"dns"}, "a": {"proxy"}}) == "a"
+
+def test_useless():
+    assert best_check({"dns"}, {"a": {"dns"}, "b": set()}) is None
+</script>
+<details class="hint"><summary>Hint</summary><p>For each check, count <code>len(suspects & cleared)</code>. Use a <code>(distance from half, name)</code> tuple with <code>min</code>.</p></details>
+<details class="solution"><summary>Show solution</summary><pre><code class="language-python">def best_check(suspects, checks):
+    half = len(suspects) / 2
+    options = []
+    for name, cleared in checks.items():
+        count = len(suspects &amp; cleared)
+        if 0 &lt; count &lt; len(suspects):
+            options.append((abs(count - half), name))
+    return min(options)[1] if options else None</code></pre></details>
+</div>
+  </section>
+
+  <section class="lesson-section" id="mini-project">
+    <h2>Lab: ten broken clusters</h2>
+<div class="project-box">
+<div class="widget-head"><span class="w-kind">Lab i11-lab1</span><span class="w-title">Ten broken clusters</span></div>
+<div class="widget-body">
+<p>Diagnose and repair ten faults, from the complaint alone. Record the component that failed and the evidence that convinced you.</p>
+<pre data-label="Mac"><code class="language-bash">pixi run start i11-lab1
+pixi run grade i11-lab1
+pixi run grade-live i11-lab1</code></pre>
+<ul class="checklist" data-id="i11-lab1">
+<li>Each fault found from evidence, not by trying things</li>
+<li>Each repaired by hand, without <code>reset</code></li>
+<li><code>check</code> passes after every repair</li>
+<li>All ten components and pieces of evidence are in <code>answers.toml</code></li>
+<li><code>pixi run grade i11-lab1</code> passes</li>
+</ul>
+<p><strong>Stretch:</strong> have a friend run <code>start</code> with a number you don't know, and solve it aloud.</p>
+</div>
+</div>
+  </section>
+
+  <section class="lesson-section" id="quiz">
+    <h2>Quiz</h2>
+<div class="quiz" data-id="i11-quiz">
+<script type="application/json">
+{"title": "Final quiz", "passScore": 0.7, "questions": [
+  {"type": "single", "prompt": "<code>kubectl get pods</code> hangs. What do you use next?", "options": ["<code>kubectl describe</code>", "<code>crictl ps -a</code> on the control-plane node", "<code>kubectl logs</code>", "Delete the cluster"], "answer": 1, "explanation": "<p>Anything that uses kubectl needs the API server.</p>"},
+  {"type": "single", "prompt": "Pods are created and assigned, and stay in <code>ContainerCreating</code> on one node only. Where's the fault?", "options": ["Scheduler", "That node's runtime or CNI plugin", "CoreDNS", "etcd"], "answer": 1, "explanation": "<p>The work reached the node and stopped there.</p>"},
+  {"type": "single", "prompt": "A ReplicaSet shows a <code>FailedCreate</code> event that mentions a policy. Who refused?", "options": ["The scheduler", "Admission in the API server", "The kubelet", "kube-proxy"], "answer": 1, "explanation": "<p>The controller tried, and the API server said no.</p>"},
+  {"type": "single", "prompt": "New Pods can't resolve names, but older ones can. CoreDNS is healthy. What differs?", "options": ["Nothing can explain that", "The <code>resolv.conf</code> that the kubelet wrote for the new Pods", "The Service's selector", "The images"], "answer": 1, "explanation": "<p>That file is written when the Pod starts, from the kubelet's settings.</p>"},
+  {"type": "single", "prompt": "What makes a piece of evidence good?", "options": ["It agrees with your theory", "It would look different if your theory were wrong", "It comes from a dashboard", "It's long"], "answer": 1, "explanation": "<p>Otherwise it proves nothing.</p>"},
+  {"type": "single", "prompt": "You changed three things and the problem went away. What do you know?", "options": ["The cause", "That one of them, or something else, fixed it", "That it won't come back", "Nothing changed"], "answer": 1, "explanation": "<p>Change one thing at a time.</p>"},
+  {"type": "single", "prompt": "Everything already running is fine, and nothing new works. Which plane do you suspect?", "options": ["The data plane", "The control plane", "DNS", "The images"], "answer": 1, "explanation": "<p>Running applications outlive it. You learned that in I01.</p>"},
+  {"type": "text", "prompt": "In one word, what do Kubernetes controllers, the kubelet, and kindnet all do in a loop?", "answer": ["reconcile", "reconciliation", "reconciling"], "explanation": "<p>Compare desired with actual, and close the gap. That's the whole system.</p>"}
+]}
+</script>
+</div>
+  </section>
+
+  <section class="lesson-section" id="recap">
+    <h2>Recap</h2>
+<ul>
+<li>Exact symptom, last good step, owner, proof, one change.</li>
+<li>Halve the problem with every question.</li>
+<li>Silence is evidence too.</li>
+<li>You can now follow a request from <code>kubectl</code> to a kernel rule, and explain every step.</li>
+</ul>
+<div class="flashcards" data-title="The final exam">
+<script type="application/json">
+[
+ {
+  "front": "First question in any outage",
+  "back": "What's the last step that still works?"
+ },
+ {
+  "front": "Event or silence?",
+  "back": "An event means that a component tried. Silence means that nobody did."
+ },
+ {
+  "front": "False or Unknown?",
+  "back": "False: read the message. Unknown: go to the machine."
+ },
+ {
+  "front": "Refused or timeout?",
+  "back": "Refused: something answered no. Timeout: nothing answered."
+ },
+ {
+  "front": "By IP or by name?",
+  "back": "Separates DNS from everything else."
+ },
+ {
+  "front": "Only new things fail",
+  "back": "Suspect the control plane."
+ },
+ {
+  "front": "Only one node fails",
+  "back": "Suspect its kubelet, runtime, CNI, or routes."
+ },
+ {
+  "front": "Good evidence",
+  "back": "Would look different if you were wrong."
+ }
+]
+</script>
+</div>
+<h3>Going further</h3>
+<ul>
+<li><a href="https://kubernetes.io/docs/tasks/debug/debug-cluster/">Kubernetes: Troubleshooting clusters</a></li>
+<li><a href="https://kubernetes.io/docs/tasks/debug/debug-application/debug-pods/">Kubernetes: Debug Pods</a></li>
+<li>Next: nothing. You've finished the track. Run <code>colima delete internals --data</code> when you no longer need the lab</li>
+</ul>
+  </section>
+</main>
+</body>
+</html>

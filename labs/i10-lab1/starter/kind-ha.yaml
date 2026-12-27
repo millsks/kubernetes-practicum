@@ -1,0 +1,6 @@
+# TODO: three control-plane nodes (see the README).
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: internals-ha
+nodes:
+  - role: control-plane

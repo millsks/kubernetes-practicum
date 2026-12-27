@@ -104,6 +104,18 @@
       <tr><td>Node tools on a Pod's network</td><td><code>nsenter -t PID -n ip addr</code></td></tr>
       <tr><td>A process's namespaces</td><td><code>lsns -p PID</code></td></tr>
       <tr><td>Node service logs</td><td><code>journalctl -u kubelet</code> · <code>journalctl -u containerd</code></td></tr>
+      <tr><td>What may this identity do?</td><td><code>kubectl auth whoami</code> · <code>kubectl auth can-i VERB RESOURCE --as=system:serviceaccount:NS:NAME</code></td></tr>
+      <tr><td>Run every check without saving</td><td><code>kubectl apply -f FILE --dry-run=server</code></td></tr>
+      <tr><td>Watch changes with event types</td><td><code>kubectl get KIND --watch --output-watch-events</code></td></tr>
+      <tr><td>Call any API path</td><td><code>kubectl get --raw PATH</code> · <code>kubectl create --raw PATH -f FILE</code></td></tr>
+      <tr><td>etcd snapshot, check, restore</td><td><code>etcdctl snapshot save F</code> · <code>etcdutl snapshot status F -w table</code> · <code>etcdutl snapshot restore F --data-dir DIR ...</code></td></tr>
+      <tr><td>etcd members and leader</td><td><code>etcdctl member list -w table</code> · <code>etcdctl endpoint status --cluster -w table</code></td></tr>
+      <tr><td>A kubelet's live configuration</td><td><code>kubectl get --raw /api/v1/nodes/NODE/proxy/configz</code></td></tr>
+      <tr><td>Why is the node NotReady?</td><td><code>kubectl get node NODE -o jsonpath='{.status.conditions}'</code>: False, read the message. Unknown, go to the machine</td></tr>
+      <tr><td>Routes to Pods</td><td><code>ip route</code> on the node</td></tr>
+      <tr><td>Pods behind a Service</td><td><code>kubectl get endpointslice -l kubernetes.io/service-name=NAME</code></td></tr>
+      <tr><td>Kernel rules for a Service</td><td><code>iptables-save -t nat | grep NAMESPACE/NAME</code> on the node</td></tr>
+      <tr><td>DNS caught in the past after an outage</td><td><code>kubectl -n kube-system rollout restart deployment coredns</code></td></tr>
     </tbody></table></div>
     <h3 id="ports">Common ports</h3>
     <div class="scroll"><table><thead><tr><th>Port</th><th>Component</th></tr></thead><tbody>
@@ -116,6 +128,19 @@
       <tr><td>10259</td><td>kube-scheduler, local only</td></tr>
       <tr><td>53</td><td>CoreDNS, inside the cluster</td></tr>
       <tr><td>30000–32767</td><td>NodePort Services</td></tr>
+    </tbody></table></div>
+    <h3 id="triage">Symptom to suspect</h3>
+    <div class="scroll"><table><thead><tr><th>Symptom</th><th>Look at</th></tr></thead><tbody>
+      <tr><td>kubectl doesn't answer</td><td>API server or etcd: <code>crictl ps -a</code>, <code>crictl logs</code> on the control-plane node</td></tr>
+      <tr><td>Deployment, but no ReplicaSet or Pods</td><td>Controller manager. A <code>FailedCreate</code> event means admission or a quota</td></tr>
+      <tr><td>Pending, no events</td><td>Scheduler isn't running, or a wrong <code>schedulerName</code></td></tr>
+      <tr><td>Pending, with <code>FailedScheduling</code></td><td>No node fits: requests, taints, selectors</td></tr>
+      <tr><td><code>ContainerCreating</code> on one node</td><td>That node's CNI plugin or runtime</td></tr>
+      <tr><td>Node <code>False</code> or <code>Unknown</code></td><td>False: read the message. Unknown: the kubelet is silent</td></tr>
+      <tr><td>Refused, no endpoints</td><td>Selector, or no Pod is ready</td></tr>
+      <tr><td>Refused, with endpoints</td><td>Wrong port, or the app isn't listening</td></tr>
+      <tr><td>Timeout, rules differ from endpoints</td><td>kube-proxy is behind</td></tr>
+      <tr><td>Works by IP, not by name</td><td>CoreDNS, or the Pod's <code>resolv.conf</code></td></tr>
     </tbody></table></div>
   </section>
 </main>

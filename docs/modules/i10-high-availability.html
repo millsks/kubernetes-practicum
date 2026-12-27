@@ -1,0 +1,341 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>I10 · High Availability and Quorum · Kubernetes Practicum</title>
+<link rel="stylesheet" href="../assets/css/course.css">
+<script src="../assets/js/curriculum.js"></script>
+<script src="../assets/js/kubelab-src.js"></script>
+<script src="../assets/js/viz.js" defer></script>
+<script src="../assets/js/viz-k8s.js" defer></script>
+<script src="../assets/js/course.js" defer></script>
+</head>
+<body data-root="../" data-module="i10">
+<main class="lesson">
+  <header class="lesson-hero">
+    <p class="eyebrow">Cluster Internals · Level 4 Pro · I10</p>
+    <h1>High Availability and Quorum</h1>
+    <p class="lede">So far, one control-plane node has been a single point of failure. Here you run three, take them away one at a time, and find the exact moment when a cluster stops accepting change, and why it's right to.</p>
+    <div class="lesson-meta"><span>⏱ ~3 hours</span><span>Prerequisites: <a href="i09-services-and-dns.html">I09 Services, kube-proxy, and DNS</a></span></div>
+    <ul class="objectives">
+      <li>Say which components run as equals and which elect a leader</li>
+      <li>Work out quorum, and why four members are no better than three</li>
+      <li>Explain what Raft guarantees, in plain words</li>
+      <li>Lose a node, then quorum, and predict each effect</li>
+      <li>Choose the right recovery for each kind of loss</li>
+    </ul>
+  </header>
+
+  <section class="lesson-section" id="shape">
+    <h2>What three of everything looks like</h2>
+<p>Adding control-plane nodes means different things to different components:</p>
+<div class="scroll"><table>
+<thead><tr><th>Component</th><th>With three copies</th><th>Why</th></tr></thead>
+<tbody>
+<tr><td>API server</td><td>All three work at once, behind a load balancer</td><td>It keeps no state of its own</td></tr>
+<tr><td>etcd</td><td>All three hold the data, and one <strong>leader</strong> orders the writes</td><td>State must have a single history</td></tr>
+<tr><td>Scheduler, controller manager</td><td>One works and two wait</td><td>Two active copies would fight each other</td></tr>
+</tbody>
+</table></div>
+<pre class="mermaid">
+flowchart TB
+  K[kubectl, kubelets] --> LB[load balancer]
+  LB --> A1[API server 1] & A2[API server 2] & A3[API server 3]
+  A1 --> E1
+  A2 --> E2
+  A3 --> E3
+  subgraph R[" "]
+    E1[(etcd 1)]
+    E2[(etcd 2)]
+    E3[(etcd 3)]
+  end
+</pre>
+<p>This module needs its own cluster. Write its config in the lab, or save this as <code>work/kind-ha.yaml</code>. Delete the two-node cluster first to free up memory:</p>
+<pre><code class="language-yaml">kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: internals-ha
+nodes:
+  - role: control-plane
+  - role: control-plane
+  - role: control-plane</code></pre>
+<pre data-label="Mac"><code class="language-bash">source work/i00-lab1/internals.env
+kind delete cluster --name internals
+kind create cluster --config work/kind-ha.yaml
+export PRACTICUM_CONTEXT=kind-internals-ha
+kubectl get nodes
+docker ps --format '{{.Names}}'</code></pre>
+<p>kind adds a fourth container, <code>internals-ha-external-load-balancer</code>, and kubectl talks to that. There are no workers, so let the control-plane nodes run Pods:</p>
+<pre data-label="Mac"><code class="language-bash">kubectl taint nodes --all node-role.kubernetes.io/control-plane:NoSchedule-
+kubectl create deployment web --image=nginx:1.27-alpine --replicas=3
+kubectl rollout status deployment web
+kubectl get pods -o wide</code></pre>
+  </section>
+
+  <section class="lesson-section" id="raft">
+    <h2>Agreement by majority</h2>
+<p>etcd's members keep identical copies with an algorithm called <strong>Raft</strong>. In plain words:</p>
+<ol>
+<li>Members elect a <strong>leader</strong>. Every write goes through it.</li>
+<li>The leader sends each write to the others. Once a <strong>majority</strong> has saved it to disk, it's <em>committed</em>, and the client gets its answer.</li>
+<li>If the leader goes quiet, the others hold an election. Each election starts a new, higher <strong>term</strong>.</li>
+<li>A member only votes for a candidate whose log is at least as complete as its own.</li>
+</ol>
+<p>Any two majorities share at least one member. So a new leader's majority always includes someone who has the last committed write, and rule 4 stops anyone without it from winning. <strong>A committed write is never lost</strong> as long as a majority survives.</p>
+<p>That majority is called <strong>quorum</strong>:</p>
+<div class="scroll"><table>
+<thead><tr><th>Members</th><th>Quorum</th><th>Can lose</th></tr></thead>
+<tbody>
+<tr><td>1</td><td>1</td><td>0</td></tr>
+<tr><td>2</td><td>2</td><td>0</td></tr>
+<tr><td>3</td><td>2</td><td><strong>1</strong></td></tr>
+<tr><td>4</td><td>3</td><td>1</td></tr>
+<tr><td>5</td><td>3</td><td><strong>2</strong></td></tr>
+</tbody>
+</table></div>
+<aside class="callout think"><p>Two members are <em>worse</em> than one: losing either stops the cluster, so there are two ways to fail. Four can lose no more than three can. That's why real clusters use three or five.</p></aside>
+  </section>
+
+  <section class="lesson-section" id="look">
+    <h2>Meet the members</h2>
+<pre data-label="Mac"><code class="language-bash">docker exec -it internals-ha-control-plane bash</code></pre>
+<pre data-label="Control plane"><code class="language-bash">ETCD=$(pgrep -x etcd)
+cp /proc/$ETCD/root/usr/local/bin/etcdctl /usr/local/bin/
+cat &gt; /root/etcd.env &lt;&lt;'EOF'
+export ETCDCTL_ENDPOINTS=https://127.0.0.1:2379
+export ETCDCTL_CACERT=/etc/kubernetes/pki/etcd/ca.crt
+export ETCDCTL_CERT=/etc/kubernetes/pki/etcd/server.crt
+export ETCDCTL_KEY=/etc/kubernetes/pki/etcd/server.key
+EOF
+source /root/etcd.env
+etcdctl member list -w table
+etcdctl endpoint status --cluster -w json | jq -r '.[] | [.Endpoint, .Status.header.member_id == .Status.leader, .Status.raftTerm, .Status.raftIndex] | @tsv'</code></pre>
+<p><code>--cluster</code> asks every member. The columns are address, whether it's the leader, term, and position in the log. The positions match or nearly match: three copies of one history. The other elections use Leases, as in I05:</p>
+<pre data-label="Mac"><code class="language-bash">kubectl -n kube-system get lease -o custom-columns='NAME:.metadata.name,HOLDER:.spec.holderIdentity'</code></pre>
+<p>Often everything is led by the first node. Nothing requires that. Each election is separate.</p>
+  </section>
+
+  <section class="lesson-section" id="lose-one">
+    <h2>Lose one</h2>
+<p><code>docker pause</code> freezes a node completely, like a machine that has hung. <strong>Predict:</strong> do reads work? Do writes?</p>
+<pre data-label="Mac"><code class="language-bash">docker pause internals-ha-control-plane3
+kubectl create configmap one --request-timeout=10s
+kubectl create configmap two --request-timeout=10s
+kubectl create configmap three --request-timeout=10s
+kubectl get configmaps</code></pre>
+<p>Writes work: two of three is a majority. But one of the first requests, a read or a write, may <strong>time out</strong>. The load balancer sent it to the frozen API server, before its health check had noticed. Highly available doesn't mean that nothing ever fails. It means that a <em>retry</em> succeeds. After about 45 seconds, <code>kubectl get nodes</code> shows the node as <code>NotReady</code>.</p>
+  </section>
+
+  <section class="lesson-section" id="lose-two">
+    <h2>Lose quorum</h2>
+<p>Freeze a second node. One API server and one etcd member are still running and undamaged:</p>
+<pre data-label="Mac"><code class="language-bash">docker pause internals-ha-control-plane2
+kubectl create configmap four --request-timeout=20s
+kubectl get configmaps --request-timeout=20s</code></pre>
+<pre data-label="Control plane"><code class="language-bash">etcdctl endpoint health
+crictl ps</code></pre>
+<p>Neither works now, not even the read. The surviving member can't tell whether its two partners are dead or just <strong>out of reach and carrying on without it</strong>. If it accepted writes, there could be two different histories, called <strong>split brain</strong>. So it stops. Your nginx Pods are still running. The scheduler and controller manager may have restarted, because they give up when they can't renew their Leases. Only change has stopped.</p>
+<aside class="callout tip"><p><strong>Losing quorum means losing the ability to change things, not losing your applications or your data.</strong> Don't rush. The dangerous part is usually a hasty recovery.</p></aside>
+<p>Give it back one partner:</p>
+<pre data-label="Mac"><code class="language-bash">docker unpause internals-ha-control-plane2
+kubectl create configmap back --request-timeout=20s</code></pre>
+<pre data-label="Mac"><code class="language-bash">docker unpause internals-ha-control-plane3
+kubectl get nodes</code></pre>
+<p>If the first attempt fails, try it again: writes return within seconds of the second member. Run the <code>endpoint status</code> command again: the <strong>term</strong> may be higher, and the leader may have changed. The member that slept through it all catches up from the leader by itself.</p>
+  </section>
+
+  <section class="lesson-section" id="recover">
+    <h2>Which recovery, and when</h2>
+<p>The right answer depends on whether a majority is coming back:</p>
+<div class="scroll"><table>
+<thead><tr><th>Situation</th><th>Do this</th><th>Never</th></tr></thead>
+<tbody>
+<tr><td>One of three lost for good</td><td>Remove the dead member, then add a new one. One at a time</td><td>Add first: four members need three alive, and you only have two</td></tr>
+<tr><td>Two lost, but they can be repaired</td><td>Repair and restart them. Wait</td><td>Restore a snapshot: you'd lose recent writes for nothing</td></tr>
+<tr><td>Two lost for good</td><td>Restore a snapshot to <strong>one</strong> member, as in I04, then add the others</td><td>Start two members from different snapshots</td></tr>
+<tr><td>A member returns with an empty disk</td><td>Remove its old identity, then add it as new</td><td>Let it rejoin under its old identity: it would vote without its history</td></tr>
+</tbody>
+</table></div>
+<aside class="callout warn"><p>Three members on machines that share one power supply, rack, or disk aren't three members. Quorum only helps if failures are independent. And etcd waits for a majority of <em>disks</em> on every write, so slow disks show up as a slow API and surprise elections.</p></aside>
+<p>Go back to the two-node cluster for the final exam:</p>
+<pre data-label="Mac"><code class="language-bash">kind delete cluster --name internals-ha
+kind create cluster --config work/i00-lab1/kind-internals.yaml
+export PRACTICUM_CONTEXT=kind-internals</code></pre>
+<p>Run the lab's live check <em>before</em> you delete the HA cluster.</p>
+  </section>
+
+  <section class="lesson-section" id="practice">
+    <h2>Practice</h2>
+<div class="exercise" data-id="i10-e1" data-title="Quorum">
+<div class="exercise-prompt"><p>Write <code>quorum(members)</code> and <code>can_lose(members)</code>.</p></div>
+<textarea class="starter">
+def quorum(members):
+    ...
+
+def can_lose(members):
+    ...
+</textarea>
+<script type="text/x-python" class="tests">
+def test_quorum():
+    assert [quorum(n) for n in range(1, 8)] == [1, 2, 2, 3, 3, 4, 4]
+
+def test_can_lose():
+    assert [can_lose(n) for n in range(1, 8)] == [0, 0, 1, 1, 2, 2, 3], "even sizes add no safety"
+</script>
+<details class="hint"><summary>Hint</summary><p>A majority is more than half: <code>members // 2 + 1</code>.</p></details>
+<details class="solution"><summary>Show solution</summary><pre><code class="language-python">def quorum(members):
+    return members // 2 + 1
+
+def can_lose(members):
+    return members - quorum(members)</code></pre></details>
+</div>
+<div class="exercise" data-id="i10-e2" data-title="What's committed?">
+<div class="exercise-prompt"><p>The leader knows how far each member's log has got. Write <code>committed(positions)</code>: the highest position that a majority of members has reached. <code>positions</code> includes the leader.</p></div>
+<textarea class="starter">
+def committed(positions):
+    ...
+</textarea>
+<script type="text/x-python" class="tests">
+def test_three():
+    assert committed([10, 9, 4]) == 9, "two of three have reached 9"
+
+def test_five():
+    assert committed([10, 10, 7, 3, 1]) == 7
+
+def test_one():
+    assert committed([5]) == 5
+
+def test_all_equal():
+    assert committed([8, 8, 8]) == 8
+</script>
+<details class="hint"><summary>Hint</summary><p>Sort from high to low. A majority has reached the value in position <code>len // 2</code>.</p></details>
+<details class="solution"><summary>Show solution</summary><pre><code class="language-python">def committed(positions):
+    return sorted(positions, reverse=True)[len(positions) // 2]</code></pre></details>
+</div>
+<div class="exercise" data-id="i10-e3" data-title="Whose vote?">
+<div class="exercise-prompt"><p>A log is <code>(last_term, last_index)</code>. A member votes yes if the candidate's log is at least as complete as its own: a higher last term, or the same term and an index at least as high. Write <code>wins(candidate, logs, reachable)</code>. <code>logs</code> maps every member to its log. The candidate needs a majority of <strong>all</strong> members, counting itself, and can only get votes from members in <code>reachable</code>.</p></div>
+<textarea class="starter">
+def wins(candidate, logs, reachable):
+    ...
+</textarea>
+<script type="text/x-python" class="tests">
+LOGS = {"a": (2, 10), "b": (2, 9), "c": (1, 50)}
+
+def test_most_complete():
+    assert wins("a", LOGS, {"b", "c"}) is True
+
+def test_long_but_old():
+    assert wins("c", LOGS, {"a", "b"}) is False, "a longer log from an older term doesn't win"
+
+def test_alone():
+    assert wins("a", LOGS, set()) is False, "one of three is no majority"
+
+def test_enough():
+    assert wins("b", LOGS, {"c"}) is True
+    assert wins("b", LOGS, {"a"}) is False, "a won't vote for a less complete log"
+</script>
+<details class="hint"><summary>Hint</summary><p>Python compares tuples the way Raft compares logs: first item first.</p></details>
+<details class="solution"><summary>Show solution</summary><pre><code class="language-python">def wins(candidate, logs, reachable):
+    voters = {candidate} | set(reachable)
+    votes = sum(1 for m in voters if logs[candidate] &gt;= logs[m])
+    return votes &gt;= len(logs) // 2 + 1</code></pre></details>
+</div>
+  </section>
+
+  <section class="lesson-section" id="mini-project">
+    <h2>Lab: the quorum planner</h2>
+<div class="project-box">
+<div class="widget-head"><span class="w-kind">Lab i10-lab1</span><span class="w-title">The quorum planner</span></div>
+<div class="widget-body">
+<p>Write the HA cluster's config, and a planner that says whether a cluster can still write, whether a layout survives losing a site, and what to do next.</p>
+<pre data-label="Mac"><code class="language-bash">pixi run start i10-lab1
+pixi run grade i10-lab1
+pixi run grade-live i10-lab1</code></pre>
+<ul class="checklist" data-id="i10-lab1">
+<li><code>kind-ha.yaml</code> has three control-plane nodes</li>
+<li><code>survives_zone_loss()</code> judges a layout by its weakest point</li>
+<li><code>next_step()</code> picks the recovery from the table, and never restores too early</li>
+<li>The live check finds three etcd members in your cluster</li>
+<li><code>pixi run grade i10-lab1</code> passes</li>
+</ul>
+<p><strong>Stretch:</strong> extend it to layouts across two sites, and explain why no layout across two is safe.</p>
+</div>
+</div>
+  </section>
+
+  <section class="lesson-section" id="quiz">
+    <h2>Quiz</h2>
+<div class="quiz" data-id="i10-quiz">
+<script type="application/json">
+{"title": "High availability quiz", "passScore": 0.7, "questions": [
+  {"type": "single", "prompt": "How many of three etcd members can you lose and still write?", "options": ["0", "1", "2", "3"], "answer": 1, "explanation": "<p>Quorum is two.</p>"},
+  {"type": "single", "prompt": "Why add a fifth member, but never a fourth?", "options": ["etcd requires odd numbers", "Four can lose no more than three can, and five can lose two", "Four is slower", "kubeadm forbids it"], "answer": 1, "explanation": "<p>An even number works, but adds cost and no safety.</p>"},
+  {"type": "single", "prompt": "Quorum is lost. What happens to running applications?", "options": ["They stop", "They keep running, but the cluster can't change", "They move", "They restart"], "answer": 1, "explanation": "<p>Containers don't need etcd.</p>"},
+  {"type": "single", "prompt": "Why does the last surviving member refuse writes?", "options": ["Its disk is full", "The others may be alive elsewhere, and two histories could form", "To save power", "It has no certificate"], "answer": 1, "explanation": "<p>It can't tell dead from unreachable.</p>"},
+  {"type": "multi", "prompt": "Which components have only one active copy?", "options": ["API server", "Scheduler", "Controller manager", "kubelet"], "answer": [1, 2], "explanation": "<p>They hold a Lease. API servers all work at the same time.</p>"},
+  {"type": "single", "prompt": "One member is gone for good. What's the first step?", "options": ["Add a new member", "Remove the dead one", "Restore a snapshot", "Restart the others"], "answer": 1, "explanation": "<p>Adding first makes four members with two alive, which is below the quorum of three.</p>"},
+  {"type": "single", "prompt": "Two of three are down but will be repaired in an hour. What do you do?", "options": ["Restore last night's snapshot", "Wait and repair", "Delete the cluster", "Add two new members"], "answer": 1, "explanation": "<p>Nothing is lost yet. Adding members needs quorum anyway.</p>"},
+  {"type": "text", "prompt": "What's the word for the majority that etcd needs?", "answer": ["quorum"], "explanation": "<p>More than half of all members, dead ones included.</p>"}
+]}
+</script>
+</div>
+  </section>
+
+  <section class="lesson-section" id="recap">
+    <h2>Recap</h2>
+<ul>
+<li>API servers share the work. etcd, the scheduler, and the controller manager elect leaders.</li>
+<li>Quorum is more than half of <em>all</em> members.</li>
+<li>Committed writes survive as long as a majority does.</li>
+<li>No quorum means no change, and applications carry on.</li>
+<li>Remove, then add. Repair before you restore.</li>
+</ul>
+<div class="flashcards" data-title="High availability">
+<script type="application/json">
+[
+ {
+  "front": "Quorum of 3, 4, 5",
+  "back": "2, 3, 3"
+ },
+ {
+  "front": "Raft term",
+  "back": "A counter that goes up with each election."
+ },
+ {
+  "front": "Committed",
+  "back": "Saved to disk by a majority."
+ },
+ {
+  "front": "Split brain",
+  "back": "Two groups that both accept writes."
+ },
+ {
+  "front": "Replace a dead member",
+  "back": "Remove it first, then add the new one."
+ },
+ {
+  "front": "Quorum lost, members repairable",
+  "back": "Repair and wait. Don't restore."
+ },
+ {
+  "front": "Quorum lost for good",
+  "back": "Restore a snapshot to one member, then add others."
+ },
+ {
+  "front": "Why did one request time out?",
+  "back": "The load balancer hadn't yet noticed the dead API server."
+ }
+]
+</script>
+</div>
+<h3>Going further</h3>
+<ul>
+<li><a href="https://kubernetes.io/docs/setup/production-environment/tools/kubeadm/ha-topology/">Kubernetes: Options for highly available topology</a></li>
+<li><a href="https://etcd.io/docs/latest/faq/">etcd: FAQ on cluster size</a></li>
+<li><a href="https://raft.github.io/">Raft: an interactive explanation</a></li>
+<li>Next: <a href="i11-final-exam.html">I11 The Final Exam</a></li>
+</ul>
+  </section>
+</main>
+</body>
+</html>

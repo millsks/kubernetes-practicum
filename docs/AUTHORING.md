@@ -201,6 +201,13 @@ in light and dark themes.
   control-plane node, one worker). Settings come only from `work/i00-lab1/internals.env`; never tell the learner to
   switch a global Docker or kubectl context.
 - Label every command block with where it runs: `Mac`, `Control plane`, or `Worker`. Explain every new command.
+- Mac blocks run in zsh: quote anything with `[`, `*`, or `?`, avoid trailing `#` comments, and don't rely on `jq`.
+- After the scheduler or controller manager restarts, allow about 20 seconds for it to take over its old Lease. After an
+  API server outage, CoreDNS can serve old data for a minute or more.
+- `labs/i11-lab1/starter/scenarios.dat` is base64-encoded JSON: a list of `complaint`, `break`, and `fix`, where each
+  step has a `cmd` list and optional `stdin`. `exam.py reveal N` prints one. When you change a scenario, run start,
+  check (must fail), reset, and check (must pass), and update its fingerprint in `tests/test_exam.py`: the first 16 hex
+  digits of the SHA-256 of `i11-lab1:N:component`.
 - Every experiment follows predict, break, observe, repair, and must end with the cluster healthy.
 
 ## kubelab: the helper library exercises and lab checks use

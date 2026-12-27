@@ -117,7 +117,7 @@ docker exec internals-control-plane crictl ps --name kube-scheduler</code></pre>
       within seconds with a new age, but the <strong>container ID is unchanged</strong>. You deleted a copy. The
       scheduler never noticed.</p>
     <h3>Tell the three kinds apart</h3>
-    <pre data-label="Mac"><code class="language-bash">kubectl -n kube-system get pods -o custom-columns=NAME:.metadata.name,OWNER:.metadata.ownerReferences[0].kind,NODE:.spec.nodeName</code></pre>
+    <pre data-label="Mac"><code class="language-bash">kubectl -n kube-system get pods -o custom-columns='NAME:.metadata.name,OWNER:.metadata.ownerReferences[0].kind,NODE:.spec.nodeName'</code></pre>
     <p><code>custom-columns</code> prints only the fields you name. Each Pod's owner tells you what keeps it alive:</p>
     <div class="scroll"><table>
       <thead><tr><th>Owner</th><th>Kept alive by</th><th>Examples</th></tr></thead>
