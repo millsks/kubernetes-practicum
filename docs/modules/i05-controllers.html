@@ -85,7 +85,7 @@ kubectl get pods --show-labels</code></pre>
 kubectl label $POD app=lost --overwrite
 kubectl get pods --show-labels
 kubectl get $POD -o jsonpath='{.metadata.ownerReferences}'</code></pre>
-<p>Three. The ReplicaSet <em>released</em> the Pod, removed its ownerReference, and made a replacement. The lost Pod still runs, but nobody looks after it. Now give the label back, and predict again:</p>
+<p>Three. The ReplicaSet <em>released</em> the Pod, removed its ownerReference, and made a replacement. The lost Pod still runs, but nobody takes care of it. Now give the label back, and predict again:</p>
 <pre data-label="Mac"><code class="language-bash">kubectl label $POD app=web --overwrite
 kubectl get pods --show-labels</code></pre>
 <p>Two again. The ReplicaSet <em>adopted</em> the stray, found it had three, and deleted one.</p>
@@ -94,7 +94,7 @@ kubectl get pods --show-labels</code></pre>
 
   <section class="lesson-section" id="finalizers">
     <h2>Why won't it delete?</h2>
-<p>Deleting has two stages when an object has <strong>finalizers</strong>. A finalizer is a note that says "I still have cleanup to do". Make one that nobody will ever remove:</p>
+<p>Deleting has two stages when an object has <strong>finalizers</strong>. A finalizer is a note that says "I still have cleanup to do." Make one that nobody will ever remove:</p>
 <pre data-label="Mac"><code class="language-bash">kubectl create configmap stuck
 kubectl patch configmap stuck --type merge -p '{"metadata":{"finalizers":["example.com/wait"]}}'
 kubectl delete configmap stuck --wait=false
@@ -102,7 +102,7 @@ kubectl get configmap stuck -o yaml</code></pre>
 <p>It's still there, now with a <code>deletionTimestamp</code>. The API server is waiting for whoever owns <code>example.com/wait</code> to finish and remove the note. Do it yourself:</p>
 <pre data-label="Mac"><code class="language-bash">kubectl patch configmap stuck --type merge -p '{"metadata":{"finalizers":null}}'
 kubectl get configmap stuck</code></pre>
-<aside class="callout warn"><p>On real systems, a stuck object means that its controller is broken or gone. Find that controller first. Removing a finalizer by hand skips the cleanup, and can leave behind things like cloud disks that you go on paying for.</p></aside>
+<aside class="callout warn"><p>On real systems, a stuck object means that its controller is broken or gone. Find that controller first. Removing a finalizer by hand skips the cleanup, and can leave behind things like cloud disks that you keep paying for.</p></aside>
   </section>
 
   <section class="lesson-section" id="break-it">
@@ -257,7 +257,7 @@ def test_ignore():
     assert claim(SEL, "me", pod({"app": "web"}, "other")) == "ignore", "never steal another controller's Pod"
     assert claim(SEL, "me", pod({"app": "db"})) == "ignore"
 </script>
-<details class="hint"><summary>Hint</summary><p>Work out <code>owner</code> and <code>matches</code> first. The rest is four cases.</p></details>
+<details class="hint"><summary>Hint</summary><p>Figure out <code>owner</code> and <code>matches</code> first. The rest is four cases.</p></details>
 <details class="solution"><summary>Show solution</summary><pre><code class="language-python">def claim(selector, uid, pod):
     meta = pod["metadata"]
     labels = meta.get("labels") or {}

@@ -140,7 +140,7 @@ tail /dev/zero</code></pre>
     </table></div>
     <p>If <code>memory.max</code> doesn't exist, the memory controller isn't switched on for new groups. Run
       <code>echo +memory &gt; /sys/fs/cgroup/cgroup.subtree_control</code>, then try again.</p>
-    <p>The kernel prints <code>Killed</code>. Check the evidence, then tidy up:</p>
+    <p>The kernel prints <code>Killed</code>. Check the evidence, then clean up:</p>
     <pre data-label="Worker"><code class="language-bash">grep oom_kill /sys/fs/cgroup/byhand/memory.events
 exit
 rmdir /sys/fs/cgroup/byhand</code></pre>
@@ -189,7 +189,7 @@ runc run demo</code></pre>
 
   <section class="lesson-section" id="chain">
     <h2>Step 5: the chain in a real cluster</h2>
-    <p>Nobody writes <code>config.json</code> by hand in production. Kubernetes gets there in four handovers:</p>
+    <p>Nobody writes <code>config.json</code> by hand in production. Kubernetes gets there in four handoffs:</p>
     <pre class="mermaid">
 sequenceDiagram
   participant K as kubelet
@@ -254,7 +254,7 @@ jq -c '.process.args, .linux.namespaces' $BUNDLE/config.json</code></pre>
  {"type":"uts","path":"/proc/1412/ns/uts"},
  {"type":"mount"},
  {"type":"network","path":"/proc/1412/ns/net"}]</code></pre>
-    <p>An entry with no path means "make a new one". An entry <strong>with</strong> a path means "join this existing one".
+    <p>An entry with no path means "make a new one." An entry <strong>with</strong> a path means "join this existing one."
       Process 1412 is <code>/pause</code>. So:</p>
     <div class="scroll"><table>
       <thead><tr><th>Shared by the whole Pod</th><th>Private to each container</th></tr></thead>

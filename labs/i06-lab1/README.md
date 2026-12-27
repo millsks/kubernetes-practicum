@@ -38,7 +38,7 @@ Return the list of reasons this node can't run the Pod, in this order. An empty 
 
 ### `score(pod, node, pods)`
 
-Return a number from 0 to 100: imagine the Pod placed there, work out the free share of CPU and the free share of
+Return a number from 0 to 100: imagine the Pod placed there, calculate the free share of CPU and the free share of
 memory, and return the average of the two, times 100. Emptier is better.
 
 ### `choose(pod, nodes, pods)`

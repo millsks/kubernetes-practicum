@@ -61,7 +61,7 @@ kubectl get --raw /api/v1/nodes/internals-worker/proxy/stats/summary | docker ex
 <p>The node already has <code>jq</code>, so these lines borrow it. The first answer is the kubelet's <em>running</em> configuration, and the second is where <code>kubectl top</code> gets its numbers from in the end. The path is the interesting part: you → API server → kubelet. <code>kubectl logs</code> and <code>exec</code> travel the same way. If those fail while <code>kubectl get</code> works, suspect the connection to port 10250.</p>
 <p>And when the API server is no help, read the kubelet's own log on the node:</p>
 <pre data-label="Worker"><code class="language-bash">journalctl -u kubelet -n 20 --no-pager</code></pre>
-<p><code>-u</code> picks the service, <code>-n 20</code> the last 20 lines, and <code>--no-pager</code> prints them straight out.</p>
+<p><code>-u</code> picks the service, <code>-n 20</code> the last 20 lines, and <code>--no-pager</code> prints them directly.</p>
   </section>
 
   <section class="lesson-section" id="static">
