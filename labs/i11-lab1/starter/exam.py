@@ -133,7 +133,7 @@ def until(seconds, attempt):
 
 
 def setup():
-    """Create the shop once. Never change it afterwards, or a check could repair a fault."""
+    """Create the shop once. Never change it afterward, or a check could repair a fault."""
     if kubectl("get", "namespace", "exam").returncode == 0:
         return
     print("setting up the shop in the namespace exam...")

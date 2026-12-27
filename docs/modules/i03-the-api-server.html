@@ -29,7 +29,7 @@
 
   <section class="lesson-section" id="http">
     <h2>kubectl is an HTTP client</h2>
-<aside class="callout note" data-title="Before you start"><p>Load your settings with <code>source work/i00-lab1/internals.env</code> in every Mac terminal, and check that <code>kubectl get nodes</code> shows both nodes <code>Ready</code>. Blocks are labelled with where they run.</p></aside>
+<aside class="callout note" data-title="Before you start"><p>Load your settings with <code>source work/i00-lab1/internals.env</code> in every Mac terminal, and check that <code>kubectl get nodes</code> shows both nodes <code>Ready</code>. Blocks are labeled with where they run.</p></aside>
 <p>The API server is a web server. Every object has a URL, and every kubectl command is one or more requests. Ask kubectl to show its work:</p>
 <pre data-label="Mac"><code class="language-bash">kubectl create deployment web --image=nginx:1.27-alpine --replicas=2
 kubectl get pods -v=6</code></pre>
@@ -134,7 +134,7 @@ kubectl auth can-i --list --as=system:serviceaccount:default:tourist</code></pre
 <pre data-label="Mac"><code class="language-bash">kubectl create namespace guarded
 kubectl label namespace guarded pod-security.kubernetes.io/enforce=restricted
 kubectl -n guarded run tiny --image=nginx:1.27-alpine</code></pre>
-<p><strong>Pod Security admission</strong> reads that label and rejects the Pod, listing each missing setting. You'll recognise them from the <code>config.json</code> you hardened in I02.</p>
+<p><strong>Pod Security admission</strong> reads that label and rejects the Pod, listing each missing setting. You'll recognize them from the <code>config.json</code> you hardened in I02.</p>
 <h3>Your own judge</h3>
 <p>A <strong>ValidatingAdmissionPolicy</strong> holds a rule in CEL, a small expression language. A <strong>binding</strong> says where it applies. Save this as <code>work/policy.yaml</code>:</p>
 <pre><code class="language-yaml">apiVersion: admissionregistration.k8s.io/v1

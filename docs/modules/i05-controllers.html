@@ -29,7 +29,7 @@
 
   <section class="lesson-section" id="watch">
     <h2>The stream they live on</h2>
-<aside class="callout note" data-title="Before you start"><p>Load your settings with <code>source work/i00-lab1/internals.env</code> in every Mac terminal, and check that <code>kubectl get nodes</code> shows both nodes <code>Ready</code>. Blocks are labelled with where they run.</p></aside>
+<aside class="callout note" data-title="Before you start"><p>Load your settings with <code>source work/i00-lab1/internals.env</code> in every Mac terminal, and check that <code>kubectl get nodes</code> shows both nodes <code>Ready</code>. Blocks are labeled with where they run.</p></aside>
 <p>A controller doesn't poll. It <strong>lists</strong> once to learn the current state, then <strong>watches</strong> from that point. Leave this running in one terminal:</p>
 <pre data-label="Mac"><code class="language-bash">kubectl get configmaps --watch --output-watch-events</code></pre>
 <pre data-label="Mac (second terminal)"><code class="language-bash">kubectl create configmap note --from-literal=text=one
@@ -57,7 +57,7 @@ flowchart LR
 <tbody>
 <tr><td><strong>Informer</strong></td><td>Keeps a copy in memory, so reads don't load the API server</td></tr>
 <tr><td><strong>Work queue</strong></td><td>Holds only <em>names</em>. Ten changes to one object become one piece of work</td></tr>
-<tr><td><strong>Reconcile</strong></td><td>Looks at the current state and takes one step towards the desired one</td></tr>
+<tr><td><strong>Reconcile</strong></td><td>Looks at the current state and takes one step toward the desired one</td></tr>
 <tr><td><strong>Backoff</strong></td><td>Failed work returns to the queue with a growing delay</td></tr>
 </tbody>
 </table></div>
@@ -125,7 +125,7 @@ kubectl get replicaset --watch</code></pre>
 
   <section class="lesson-section" id="own">
     <h2>A resource type of your own</h2>
-<p>A <strong>CustomResourceDefinition</strong> (CRD) teaches the API server a new kind. You get storage, validation, RBAC, and watches for free. What you don't get is any behaviour. Save this as <code>work/crd.yaml</code>:</p>
+<p>A <strong>CustomResourceDefinition</strong> (CRD) teaches the API server a new kind. You get storage, validation, RBAC, and watches for free. What you don't get is any behavior. Save this as <code>work/crd.yaml</code>:</p>
 <pre><code class="language-yaml">apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
 metadata: {name: reminders.example.com}
@@ -303,7 +303,7 @@ pixi run grade-live i05-lab1</code></pre>
   {"type": "single", "prompt": "You change a Pod's label so its ReplicaSet no longer matches it. What happens?", "options": ["The Pod is deleted", "The Pod keeps running without an owner, and a replacement is created", "Nothing", "The ReplicaSet is deleted"], "answer": 1, "explanation": "<p>It's released, and the count is then one short.</p>"},
   {"type": "single", "prompt": "An object has a <code>deletionTimestamp</code> but won't go away. Why?", "options": ["etcd is full", "A finalizer hasn't been removed", "kubectl is out of date", "It has no labels"], "answer": 1, "explanation": "<p>Some controller still has cleanup to do, or that controller is gone.</p>"},
   {"type": "multi", "prompt": "With the controller manager stopped, which still happen?", "options": ["A deleted Pod is replaced", "<code>kubectl create</code> stores an object", "A crashed container is restarted", "A deleted Deployment's ReplicaSet is cleaned up"], "answer": [1, 2], "explanation": "<p>Storing is the API server's job, and restarting containers is the kubelet's.</p>"},
-  {"type": "single", "prompt": "What do you get from a CRD on its own?", "options": ["A running application", "Storage and validation for a new kind, but no behaviour", "A new scheduler", "A new namespace"], "answer": 1, "explanation": "<p>Behaviour comes from a controller.</p>"},
+  {"type": "single", "prompt": "What do you get from a CRD on its own?", "options": ["A running application", "Storage and validation for a new kind, but no behavior", "A new scheduler", "A new namespace"], "answer": 1, "explanation": "<p>Behavior comes from a controller.</p>"},
   {"type": "text", "prompt": "What's the pattern called when you combine a CRD with a controller? (one word)", "answer": ["operator", "the operator pattern", "operator pattern"], "explanation": "<p>Operators put an expert's knowledge of one application into a control loop.</p>"}
 ]}
 </script>

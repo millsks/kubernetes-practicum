@@ -16,7 +16,7 @@
   <header class="lesson-hero">
     <p class="eyebrow">Cluster Internals · Level 2 Intermediate · I04</p>
     <h1>etcd: The Cluster's Memory</h1>
-    <p class="lede">Everything Kubernetes knows is in one small database. In this module you open it up, watch it change, and then do what every cluster operator should have practised at least once: lose data, and bring it back.</p>
+    <p class="lede">Everything Kubernetes knows is in one small database. In this module you open it up, watch it change, and then do what every cluster operator should have practiced at least once: lose data, and bring it back.</p>
     <div class="lesson-meta"><span>⏱ ~3 hours</span><span>Prerequisites: <a href="i03-the-api-server.html">I03 The API Server</a></span></div>
     <ul class="objectives">
       <li>Find any object in etcd by its key</li>
@@ -29,7 +29,7 @@
 
   <section class="lesson-section" id="open">
     <h2>Open the database</h2>
-<aside class="callout note" data-title="Before you start"><p>Load your settings with <code>source work/i00-lab1/internals.env</code> in every Mac terminal, and check that <code>kubectl get nodes</code> shows both nodes <code>Ready</code>. Blocks are labelled with where they run.</p></aside>
+<aside class="callout note" data-title="Before you start"><p>Load your settings with <code>source work/i00-lab1/internals.env</code> in every Mac terminal, and check that <code>kubectl get nodes</code> shows both nodes <code>Ready</code>. Blocks are labeled with where they run.</p></aside>
 <p>etcd stores <strong>keys and values</strong>, sorted by key, like a dictionary. Its tools are inside the etcd container, whose image has no shell. But you know from I02 that a container is a process, and the node can see its files through <code>/proc</code>. Copy the tools out:</p>
 <pre data-label="Control plane"><code class="language-bash">ETCD=$(pgrep -x etcd)
 cp /proc/$ETCD/root/usr/local/bin/etcdctl /proc/$ETCD/root/usr/local/bin/etcdutl /usr/local/bin/</code></pre>

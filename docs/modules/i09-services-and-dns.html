@@ -29,7 +29,7 @@
 
   <section class="lesson-section" id="chain">
     <h2>Four links in a chain</h2>
-<aside class="callout note" data-title="Before you start"><p>Load your settings with <code>source work/i00-lab1/internals.env</code> in every Mac terminal, and check that <code>kubectl get nodes</code> shows both nodes <code>Ready</code>. Blocks are labelled with where they run.</p></aside>
+<aside class="callout note" data-title="Before you start"><p>Load your settings with <code>source work/i00-lab1/internals.env</code> in every Mac terminal, and check that <code>kubectl get nodes</code> shows both nodes <code>Ready</code>. Blocks are labeled with where they run.</p></aside>
 <p>You need the <code>web</code> Deployment and the <code>client</code> Pod from I08. If they're gone, recreate them with the commands at the start of that module. Then give <code>web</code> a Service:</p>
 <pre data-label="Mac"><code class="language-bash">kubectl expose deployment web --port=80
 kubectl get service web

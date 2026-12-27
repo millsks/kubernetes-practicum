@@ -25,7 +25,7 @@ pixi run grade i03-lab1
 | --- | --- |
 | ValidatingAdmissionPolicy `require-owner` | Checks `CREATE` and `UPDATE` of `deployments` in the group `apps`, version `v1`. Sets `failurePolicy: Fail` |
 | Its validation | Passes only when the Deployment has a label `owner` that isn't empty. The `message` contains the word `owner` |
-| ValidatingAdmissionPolicyBinding `require-owner` | Refers to the policy, with `validationActions: [Deny]`. Applies only to namespaces labelled `guard: owner` |
+| ValidatingAdmissionPolicyBinding `require-owner` | Refers to the policy, with `validationActions: [Deny]`. Applies only to namespaces labeled `guard: owner` |
 
 In CEL, reading a field that doesn't exist is an error, so check first with `has(object.metadata.labels)`. The test
 `'owner' in object.metadata.labels` looks for a key.

@@ -74,7 +74,7 @@ def test_policy_binding(workspace: Path) -> None:
     assert kubelab.dig(binding, "spec.policyName") == "require-owner"
     assert kubelab.dig(binding, "spec.validationActions") == ["Deny"]
     labels = kubelab.dig(binding, "spec.matchResources.namespaceSelector.matchLabels")
-    assert labels == {"guard": "owner"}, "apply only to namespaces labelled guard: owner"
+    assert labels == {"guard": "owner"}, "apply only to namespaces labeled guard: owner"
 
 
 def test_live_access(kube, namespace: str, workspace: Path) -> None:  # type: ignore[no-untyped-def]
