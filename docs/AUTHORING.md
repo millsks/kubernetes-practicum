@@ -57,7 +57,8 @@ Capstone pages use `data-module="c1"` (the manifest id) so completion tracking w
 6. `id="recap"`: a summary list, flashcards (8–12 cards), and "Going further" links to kubernetes.io/docs,
    kind.sigs.k8s.io, and similar.
 
-Use American English spelling and grammar (behavior, recognize, labeled).
+Use American English spelling and grammar (behavior, recognize, labeled), with periods and commas inside closing
+quotation marks unless the quoted text is something the learner types.
 
 Write for a motivated beginner who becomes a professional: define every term on first use, explain *why* as well as
 *how*, show common mistakes, and finish each section with what to remember. Aim for the depth of a good textbook chapter.
@@ -153,7 +154,7 @@ def test_prints():
 
 The payload must be strict JSON (double quotes, no trailing commas, `\n` for newlines inside strings). `answer` is a
 0-based index (`single`), a list of indexes (`multi`), or the exact text/accepted list (`output`/`text`; `text` is
-case-insensitive). Every question needs an `explanation` that teaches, not just says "correct".
+case-insensitive). Every question needs an `explanation` that teaches, not just says "correct."
 
 ### Callouts, tags, and layout helpers
 
@@ -295,7 +296,7 @@ page.
 - Lab steps that apply a file must say to save it first (`cat > route.yaml <<'EOF'`), and avoid `{ ... }` blocks and
   one-line `for ...; do ...; done` loops in copy-paste commands: zsh's paste handling can escape the `;`.
 
-When in doubt, check the current docs at https://kubernetes.io/docs and link them from "Going further".
+When in doubt, check the current docs at https://kubernetes.io/docs and link them from "Going further."
 
 ## Pixi conventions taught by the course
 

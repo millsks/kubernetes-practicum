@@ -20,7 +20,7 @@
     <div class="lesson-meta"><span>⏱ ~3 hours</span><span>Prerequisites: <a href="i09-services-and-dns.html">I09 Services, kube-proxy, and DNS</a></span></div>
     <ul class="objectives">
       <li>Say which components run as equals and which elect a leader</li>
-      <li>Work out quorum, and why four members are no better than three</li>
+      <li>Calculate quorum, and why four members are no better than three</li>
       <li>Explain what Raft guarantees, in plain words</li>
       <li>Lose a node, then quorum, and predict each effect</li>
       <li>Choose the right recovery for each kind of loss</li>
@@ -134,7 +134,7 @@ kubectl create configmap four --request-timeout=20s
 kubectl get configmaps --request-timeout=20s</code></pre>
 <pre data-label="Control plane"><code class="language-bash">etcdctl endpoint health
 crictl ps</code></pre>
-<p>Neither works now, not even the read. The surviving member can't tell whether its two partners are dead or just <strong>out of reach and carrying on without it</strong>. If it accepted writes, there could be two different histories, called <strong>split brain</strong>. So it stops. Your nginx Pods are still running. The scheduler and controller manager may have restarted, because they give up when they can't renew their Leases. Only change has stopped.</p>
+<p>Neither works now, not even the read. The surviving member can't tell whether its two partners are dead or just <strong>out of reach and continuing without it</strong>. If it accepted writes, there could be two different histories, called <strong>split brain</strong>. So it stops. Your nginx Pods are still running. The scheduler and controller manager may have restarted, because they give up when they can't renew their Leases. Only change has stopped.</p>
 <aside class="callout tip"><p><strong>Losing quorum means losing the ability to change things, not losing your applications or your data.</strong> Don't rush. The dangerous part is usually a hasty recovery.</p></aside>
 <p>Give it back one partner:</p>
 <pre data-label="Mac"><code class="language-bash">docker unpause internals-ha-control-plane2
@@ -287,7 +287,7 @@ pixi run grade-live i10-lab1</code></pre>
 <li>API servers share the work. etcd, the scheduler, and the controller manager elect leaders.</li>
 <li>Quorum is more than half of <em>all</em> members.</li>
 <li>Committed writes survive as long as a majority does.</li>
-<li>No quorum means no change, and applications carry on.</li>
+<li>No quorum means no change, and applications keep running.</li>
 <li>Remove, then add. Repair before you restore.</li>
 </ul>
 <div class="flashcards" data-title="High availability">

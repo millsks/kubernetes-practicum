@@ -20,7 +20,7 @@
     <div class="lesson-meta"><span>⏱ ~3 hours</span><span>Prerequisites: <a href="i08-pod-networking.html">I08 Pod Networking</a></span></div>
     <ul class="objectives">
       <li>Follow a Service name to a Pod: DNS, ClusterIP, rules, endpoint</li>
-      <li>Read the rules kube-proxy writes, and work out the odds of each Pod</li>
+      <li>Read the rules kube-proxy writes, and calculate the odds for each Pod</li>
       <li>Explain what stops, and what doesn't, without kube-proxy</li>
       <li>Tell a bad selector, a bad port, stale rules, and broken DNS apart</li>
       <li>Explain what <code>ndots:5</code> does to a lookup</li>
@@ -244,7 +244,7 @@ pixi run grade i09-lab1
 pixi run grade-live i09-lab1</code></pre>
 <ul class="checklist" data-id="i09-lab1">
 <li><code>trace()</code> follows ClusterIP to <code>SVC</code> to <code>SEP</code> to Pod</li>
-<li>Works out each Pod's real share of connections</li>
+<li>Calculates each Pod's real share of connections</li>
 <li><code>verdict()</code> tells healthy, empty, and stale Services apart</li>
 <li>The live check compares your answer with the cluster's EndpointSlices</li>
 <li><code>pixi run grade i09-lab1</code> passes</li>

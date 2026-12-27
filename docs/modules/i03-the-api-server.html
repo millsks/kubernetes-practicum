@@ -100,7 +100,7 @@ curl -i --cacert work/ca.crt -H "Authorization: Bearer $TOKEN" $PODS</code></pre
 <tr><td>Pods, good token</td><td>403</td><td>The server knows you're <code>tourist</code>, and tourist has no permissions</td></tr>
 </tbody>
 </table></div>
-<aside class="callout tip"><p><strong>401 means "I don't know you". 403 means "I know you, and no".</strong> Fix a 401 with credentials and a 403 with permissions.</p></aside>
+<aside class="callout tip"><p><strong>401 means "I don't know you." 403 means "I know you, and no."</strong> Fix a 401 with credentials and a 403 with permissions.</p></aside>
   </section>
 
   <section class="lesson-section" id="rbac">
@@ -306,7 +306,7 @@ pixi run grade-live i03-lab1</code></pre>
 <li>The live check confirms both what's allowed and what's refused</li>
 <li><code>pixi run grade i03-lab1</code> passes</li>
 </ul>
-<p><strong>Stretch:</strong> extend the policy so that <code>:latest</code> images are refused as well.</p>
+<p><strong>Stretch:</strong> extend the policy so that <code>:latest</code> images are refused too.</p>
 </div>
 </div>
   </section>

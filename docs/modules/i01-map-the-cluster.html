@@ -203,7 +203,7 @@ flowchart TB
     </pre>
     <p>Three rules cover nearly everything:</p>
     <ol>
-      <li><strong>All arrows point at the API server.</strong> Components never call each other to hand over work.</li>
+      <li><strong>All arrows point at the API server.</strong> Components never call each other to hand off work.</li>
       <li><strong>Clients keep a connection open.</strong> Each opens a <em>watch</em>, and the API server streams
         changes to it. Nobody has to poll.</li>
       <li><strong>Two exceptions.</strong> The API server calls the kubelet for <code>kubectl logs</code> and
@@ -257,7 +257,7 @@ docker exec internals-control-plane crictl ps --name kube-controller-manager</co
     <pre data-label="Mac"><code class="language-bash">kubectl create deployment orphan --image=busybox:1.36 -- sleep 3600
 kubectl get deployment,replicaset,pod -l app=orphan</code></pre>
     <p>The API server accepted your Deployment, and nothing else happened: no ReplicaSet and no Pod. "Created" only
-      means "written down". Put the file back. It can take around 20 seconds to act, because the new process must first
+      means "written down." Put the file back. It can take around 20 seconds to act, because the new process must first
       take over the old leader's Lease.</p>
     <pre data-label="Mac"><code class="language-bash">docker exec internals-control-plane mv /root/kube-controller-manager.yaml /etc/kubernetes/manifests/
 kubectl get deployment,replicaset,pod -l app=orphan</code></pre>
