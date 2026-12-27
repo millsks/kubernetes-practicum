@@ -82,6 +82,99 @@ window.CURRICULUM = {
         }
       ],
       "projects": []
+    },
+    {
+      "id": "internals2",
+      "number": "I2",
+      "title": "Cluster Internals · Control plane by hand",
+      "level": "Internals 2 · Intermediate",
+      "summary": "Send requests with curl, read and restore etcd, and write a controller for a resource type you invented.",
+      "modules": [
+        {
+          "id": "i03",
+          "title": "The API Server, by Hand",
+          "href": "modules/i03-the-api-server.html",
+          "minutes": 180,
+          "summary": "Requests, authentication, RBAC, admission, your own policy, and an API server that won't start."
+        },
+        {
+          "id": "i04",
+          "title": "etcd: The Cluster's Memory",
+          "href": "modules/i04-etcd.html",
+          "minutes": 180,
+          "summary": "Keys, revisions, readable Secrets, and a real backup and restore."
+        },
+        {
+          "id": "i05",
+          "title": "Controllers and Watches",
+          "href": "modules/i05-controllers.html",
+          "minutes": 210,
+          "summary": "List and watch, ownership, finalizers, garbage collection, CRDs, and a controller of your own."
+        }
+      ],
+      "projects": []
+    },
+    {
+      "id": "internals3",
+      "number": "I3",
+      "title": "Cluster Internals · The nodes",
+      "level": "Internals 3 · Advanced",
+      "summary": "Place Pods by hand, do the kubelet's job, wire up a Pod network, and follow a Service through the kernel's rules.",
+      "modules": [
+        {
+          "id": "i06",
+          "title": "The Scheduler",
+          "href": "modules/i06-the-scheduler.html",
+          "minutes": 180,
+          "summary": "Binding, filtering and scoring, taints, FailedScheduling, and a scheduler you write yourself."
+        },
+        {
+          "id": "i07",
+          "title": "The Kubelet",
+          "href": "modules/i07-the-kubelet.html",
+          "minutes": 180,
+          "summary": "The sync loop, CRI by hand, node conditions, and what happens when a node goes silent."
+        },
+        {
+          "id": "i08",
+          "title": "Pod Networking and CNI",
+          "href": "modules/i08-pod-networking.html",
+          "minutes": 180,
+          "summary": "veth pairs, a CNI plugin run by hand, routes between nodes, and how each failure looks."
+        },
+        {
+          "id": "i09",
+          "title": "Services, kube-proxy, and DNS",
+          "href": "modules/i09-services-and-dns.html",
+          "minutes": 180,
+          "summary": "ClusterIPs as kernel rules, stale rules, selectors and ports, CoreDNS, and ndots."
+        }
+      ],
+      "projects": []
+    },
+    {
+      "id": "internals4",
+      "number": "I4",
+      "title": "Cluster Internals · The whole system",
+      "level": "Internals 4 · Pro",
+      "summary": "Three control-plane nodes, quorum lost and regained, and ten broken clusters to diagnose from symptoms alone.",
+      "modules": [
+        {
+          "id": "i10",
+          "title": "High Availability and Quorum",
+          "href": "modules/i10-high-availability.html",
+          "minutes": 180,
+          "summary": "Raft in plain words, leader election, losing one node and then quorum, and the right recovery."
+        },
+        {
+          "id": "i11",
+          "title": "The Final Exam",
+          "href": "modules/i11-final-exam.html",
+          "minutes": 240,
+          "summary": "Ten faults, one complaint each. Diagnose, prove, and repair."
+        }
+      ],
+      "projects": []
     }
   ],
   "reference": [

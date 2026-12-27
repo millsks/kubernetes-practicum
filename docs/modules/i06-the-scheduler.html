@@ -1,0 +1,347 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>I06 · The Scheduler · Kubernetes Practicum</title>
+<link rel="stylesheet" href="../assets/css/course.css">
+<script src="../assets/js/curriculum.js"></script>
+<script src="../assets/js/kubelab-src.js"></script>
+<script src="../assets/js/viz.js" defer></script>
+<script src="../assets/js/viz-k8s.js" defer></script>
+<script src="../assets/js/course.js" defer></script>
+</head>
+<body data-root="../" data-module="i06">
+<main class="lesson">
+  <header class="lesson-hero">
+    <p class="eyebrow">Cluster Internals · Level 3 Advanced · I06</p>
+    <h1>The Scheduler</h1>
+    <p class="lede">Choosing a node looks like magic until you do the job yourself. In this module you switch the scheduler off, place Pods by hand, learn the rules it follows, and then write a small scheduler that places real Pods in your cluster.</p>
+    <div class="lesson-meta"><span>⏱ ~3 hours</span><span>Prerequisites: <a href="i05-controllers.html">I05 Controllers and Watches</a></span></div>
+    <ul class="objectives">
+      <li>Bind a Pod to a node with one API call</li>
+      <li>Explain filtering, scoring, and binding</li>
+      <li>Read a <code>FailedScheduling</code> message and fix the right thing</li>
+      <li>Say what <code>nodeName</code> skips, and what still says no</li>
+      <li>Write a scheduler that runs next to the default one</li>
+    </ul>
+  </header>
+
+  <section class="lesson-section" id="bind">
+    <h2>Be the scheduler</h2>
+<aside class="callout note" data-title="Before you start"><p>Load your settings with <code>source work/i00-lab1/internals.env</code> in every Mac terminal, and check that <code>kubectl get nodes</code> shows both nodes <code>Ready</code>. Blocks are labelled with where they run.</p></aside>
+<p>The scheduler's entire output is one small API call per Pod, called a <strong>binding</strong>. Take its job:</p>
+<pre data-label="Mac"><code class="language-bash">docker exec internals-control-plane mv /etc/kubernetes/manifests/kube-scheduler.yaml /root/
+docker exec internals-control-plane crictl ps --name kube-scheduler</code></pre>
+<p>When the list is empty, create a Pod and place it yourself:</p>
+<pre data-label="Mac"><code class="language-bash">kubectl run manual --image=nginx:1.27-alpine
+kubectl get pod manual -o wide
+cat &gt; work/binding.json &lt;&lt;'EOF'
+{"apiVersion": "v1", "kind": "Binding", "metadata": {"name": "manual"},
+ "target": {"apiVersion": "v1", "kind": "Node", "name": "internals-worker"}}
+EOF
+kubectl create --raw /api/v1/namespaces/default/pods/manual/binding -f work/binding.json
+kubectl get pod manual -o wide</code></pre>
+<p><code>kubectl create --raw PATH -f FILE</code> sends a file to any API path. The Pod goes from <code>Pending</code> to <code>Running</code>, and the kubelet can't tell that a person did it. Send the same binding again, and you get a <code>409</code>: <em>already assigned to node</em>. A Pod is bound <strong>once</strong>. It never moves. What looks like moving is always a new Pod.</p>
+<pre data-label="Mac"><code class="language-bash">docker exec internals-control-plane mv /root/kube-scheduler.yaml /etc/kubernetes/manifests/
+kubectl delete pod manual</code></pre>
+  </section>
+
+  <section class="lesson-section" id="cycle">
+    <h2>Filter, score, bind</h2>
+<pre class="mermaid">
+flowchart LR
+  Q[Queue: highest priority first] --> F[Filter: which nodes are possible?]
+  F -->|none| U[Unschedulable: wait for a change]
+  F -->|some| S[Score: which is best?]
+  S --> B[Bind]
+</pre>
+<p><strong>Filters</strong> answer yes or no. One "no" removes the node:</p>
+<div class="scroll"><table>
+<thead><tr><th>Filter</th><th>Says no when</th></tr></thead>
+<tbody>
+<tr><td>NodeResourcesFit</td><td>The Pod's <em>requests</em> don't fit in what's left</td></tr>
+<tr><td>TaintToleration</td><td>The node has a taint that the Pod doesn't tolerate</td></tr>
+<tr><td>NodeAffinity</td><td>A <code>nodeSelector</code> or a required affinity doesn't match</td></tr>
+<tr><td>NodeUnschedulable</td><td>The node is cordoned</td></tr>
+<tr><td>NodePorts</td><td>A requested host port is taken</td></tr>
+<tr><td>VolumeBinding</td><td>The Pod's volume can't be used there</td></tr>
+</tbody>
+</table></div>
+<p><strong>Scores</strong> rank the survivors: prefer emptier nodes, balance CPU against memory, spread copies of the same app, and prefer nodes that already have the image. The scores are weighted and added, and the highest total wins.</p>
+<aside class="callout tip"><p>The scheduler counts <strong>requests</strong>, not real usage. A node that's 100% busy can look empty, and an idle one can look full. Wrong requests are the most common cause of strange placement.</p></aside>
+<pre data-label="Mac"><code class="language-bash">kubectl describe node internals-worker</code></pre>
+<p>Find <code>Allocatable</code>, which is what Pods may use, and <code>Allocated resources</code>, the sum of the requests so far. This is the scheduler's view of the node.</p>
+  </section>
+
+  <section class="lesson-section" id="fail">
+    <h2>When nothing fits</h2>
+<p>Ask for 64 CPUs. Give a restarted scheduler or controller manager about 20 seconds before you judge the result: it has to take back its leader Lease first.</p>
+<pre data-label="Mac"><code class="language-bash">cat &gt; work/huge.yaml &lt;&lt;'EOF'
+apiVersion: v1
+kind: Pod
+metadata: {name: huge}
+spec:
+  containers:
+    - name: web
+      image: nginx:1.27-alpine
+      resources: {requests: {cpu: "64"}}
+EOF
+kubectl apply -f work/huge.yaml
+kubectl describe pod huge</code></pre>
+<p>Read the event slowly, because it accounts for every node:</p>
+<pre><code class="language-text">0/2 nodes are available: 1 Insufficient cpu, 1 node(s) had untolerated taint(s).</code></pre>
+<p>One node failed the resources filter. The other, the control plane, has a taint. <strong>Compare it with I01</strong>: there, a Pending Pod had no events at all. An event means the scheduler is working and can't help you. Silence means nobody's looking.</p>
+<h3>Skip the scheduler</h3>
+<p>Setting <code>nodeName</code> assigns the node when the Pod is created. Predict: will it run?</p>
+<pre data-label="Mac"><code class="language-bash">kubectl delete pod huge
+cat &gt; work/forced.yaml &lt;&lt;'EOF'
+apiVersion: v1
+kind: Pod
+metadata: {name: huge}
+spec:
+  nodeName: internals-worker
+  containers:
+    - name: web
+      image: nginx:1.27-alpine
+      resources: {requests: {cpu: "64"}}
+EOF</code></pre>
+<pre data-label="Mac"><code class="language-bash">kubectl apply -f work/forced.yaml
+kubectl get pod huge
+kubectl get pod huge -o jsonpath='{.status.message}'
+kubectl delete pod huge</code></pre>
+<p><code>OutOfcpu</code>. The scheduler was skipped, but the <strong>kubelet checks again</strong> before it accepts a Pod. It needs to, because two schedulers could each believe that the last free CPU is theirs.</p>
+  </section>
+
+  <section class="lesson-section" id="steer">
+    <h2>Steer it</h2>
+<p>Taints push Pods away from a node, and tolerations let chosen Pods in. Lift the control plane's taint, and you have two nodes to choose between:</p>
+<pre data-label="Mac"><code class="language-bash">kubectl get nodes -o custom-columns='NAME:.metadata.name,TAINTS:.spec.taints[*].key'
+kubectl taint node internals-control-plane node-role.kubernetes.io/control-plane:NoSchedule-
+kubectl create deployment spread --image=nginx:1.27-alpine --replicas=4
+kubectl rollout status deployment spread
+kubectl get pods -l app=spread -o wide</code></pre>
+<p>The minus sign at the end <em>removes</em> the taint. The Pods land two and two: that's scoring at work. Now cordon a node and grow:</p>
+<pre data-label="Mac"><code class="language-bash">kubectl cordon internals-worker
+kubectl scale deployment spread --replicas=6
+kubectl rollout status deployment spread
+kubectl get pods -l app=spread -o wide
+kubectl uncordon internals-worker
+kubectl get pods -l app=spread -o wide</code></pre>
+<p>The two new Pods avoid the cordoned worker, giving four and two. After <code>uncordon</code>, <strong>nothing moves</strong>. The scheduler only handles Pods that have no node. It never rebalances, so a cluster can stay lopsided after maintenance until Pods are replaced.</p>
+<div class="scroll"><table>
+<thead><tr><th>Tool</th><th>Effect on new Pods</th><th>Effect on running Pods</th></tr></thead>
+<tbody>
+<tr><td><code>cordon</code></td><td>Kept away</td><td>None</td></tr>
+<tr><td>Taint <code>NoSchedule</code></td><td>Kept away unless tolerated</td><td>None</td></tr>
+<tr><td>Taint <code>NoExecute</code></td><td>Kept away unless tolerated</td><td>Evicted unless tolerated</td></tr>
+<tr><td><code>drain</code></td><td>Kept away</td><td>Evicted politely, respecting PodDisruptionBudgets</td></tr>
+</tbody>
+</table></div>
+<pre data-label="Mac"><code class="language-bash">kubectl delete deployment spread
+kubectl taint node internals-control-plane node-role.kubernetes.io/control-plane:NoSchedule</code></pre>
+  </section>
+
+  <section class="lesson-section" id="second">
+    <h2>More than one scheduler</h2>
+<p>Every Pod names its scheduler in <code>spec.schedulerName</code>, normally <code>default-scheduler</code>. Name one that doesn't exist:</p>
+<pre data-label="Mac"><code class="language-bash">kubectl run other --image=nginx:1.27-alpine --overrides='{"spec":{"schedulerName":"tiny-scheduler"}}'
+kubectl describe pod other</code></pre>
+<p><code>Pending</code>, with no events. The default scheduler ignores it, because the Pod isn't addressed to it. In the lab you write <code>tiny-scheduler</code>, and this Pod gets a home. Leave it running and waiting.</p>
+  </section>
+
+  <section class="lesson-section" id="practice">
+    <h2>Practice</h2>
+<div class="exercise" data-id="i06-e1" data-title="Does it tolerate the taint?">
+<div class="exercise-prompt"><p>Write <code>tolerates(tolerations, taint)</code>. A toleration matches when its <code>effect</code> is missing or equal to the taint's, and either its <code>operator</code> is <code>"Exists"</code> and its <code>key</code> is missing or equal, or its operator is <code>"Equal"</code> (the default) and both <code>key</code> and <code>value</code> are equal. A missing value counts as <code>""</code>.</p></div>
+<textarea class="starter">
+def tolerates(tolerations, taint):
+    ...
+</textarea>
+<script type="text/x-python" class="tests">
+T = {"key": "gpu", "value": "yes", "effect": "NoSchedule"}
+
+def test_equal():
+    assert tolerates([{"key": "gpu", "value": "yes", "effect": "NoSchedule"}], T) is True
+    assert tolerates([{"key": "gpu", "value": "no"}], T) is False
+
+def test_exists():
+    assert tolerates([{"key": "gpu", "operator": "Exists"}], T) is True
+    assert tolerates([{"operator": "Exists"}], T) is True, "no key at all tolerates everything"
+
+def test_effect():
+    assert tolerates([{"key": "gpu", "operator": "Exists", "effect": "NoExecute"}], T) is False
+
+def test_missing_value():
+    assert tolerates([{"key": "node", "effect": "NoSchedule"}], {"key": "node", "effect": "NoSchedule"}) is True
+
+def test_none():
+    assert tolerates([], T) is False
+</script>
+<details class="hint"><summary>Hint</summary><p>Loop over the tolerations, and <code>continue</code> as soon as one part doesn't match.</p></details>
+<details class="solution"><summary>Show solution</summary><pre><code class="language-python">def tolerates(tolerations, taint):
+    for t in tolerations:
+        if t.get("effect") and t["effect"] != taint["effect"]:
+            continue
+        if t.get("operator", "Equal") == "Exists":
+            if not t.get("key") or t["key"] == taint["key"]:
+                return True
+        elif t.get("key") == taint["key"] and t.get("value", "") == taint.get("value", ""):
+            return True
+    return False</code></pre></details>
+</div>
+<div class="exercise" data-id="i06-e2" data-title="What's left on the node?">
+<div class="exercise-prompt"><p>Write <code>free(allocatable, requests)</code>. <code>allocatable</code> has <code>cpu</code> and <code>memory</code> as Kubernetes quantities, and <code>requests</code> is a list of the same kind of dict, with either key possibly missing. Return <code>(cpu, memory_bytes)</code>. Round the CPU to 3 decimal places.</p></div>
+<textarea class="starter">
+import kubelab
+
+def free(allocatable, requests):
+    ...
+</textarea>
+<script type="text/x-python" class="tests">
+def test_some():
+    cpu, mem = free({"cpu": "2", "memory": "1Gi"}, [{"cpu": "500m", "memory": "256Mi"}, {"cpu": "250m"}])
+    assert cpu == 1.25
+    assert mem == 768 * 1024 * 1024
+
+def test_empty():
+    assert free({"cpu": "1", "memory": "1Mi"}, []) == (1.0, 1048576)
+</script>
+<details class="hint"><summary>Hint</summary><p><code>kubelab.parse_cpu</code> and <code>kubelab.parse_memory</code> turn quantities into numbers. Use <code>"0"</code> for a missing one.</p></details>
+<details class="solution"><summary>Show solution</summary><pre><code class="language-python">import kubelab
+
+def free(allocatable, requests):
+    cpu = kubelab.parse_cpu(allocatable["cpu"]) - sum(kubelab.parse_cpu(r.get("cpu", "0")) for r in requests)
+    memory = kubelab.parse_memory(allocatable["memory"]) - sum(kubelab.parse_memory(r.get("memory", "0")) for r in requests)
+    return (round(float(cpu), 3), int(memory))</code></pre></details>
+</div>
+<div class="exercise" data-id="i06-e3" data-title="Explain a Pending Pod">
+<div class="exercise-prompt"><p>Write <code>why_pending(pod_events, scheduler_name="default-scheduler")</code>. Return <code>"wrong scheduler name"</code> if the name isn't <code>default-scheduler</code>. With no events, return <code>"scheduler not running"</code>. Otherwise look at the last message and return the first of these it contains: <code>"Insufficient cpu"</code>, <code>"Insufficient memory"</code>, <code>"untolerated taint"</code>, <code>"node affinity"</code>. If there's no match, return <code>"other"</code>.</p></div>
+<textarea class="starter">
+def why_pending(pod_events, scheduler_name="default-scheduler"):
+    ...
+</textarea>
+<script type="text/x-python" class="tests">
+def test_silence():
+    assert why_pending([]) == "scheduler not running"
+
+def test_other_scheduler():
+    assert why_pending([], "tiny-scheduler") == "wrong scheduler name"
+
+def test_messages():
+    assert why_pending(["0/2 nodes are available: 1 Insufficient cpu, 1 node(s) had untolerated taint(s)."]) == "Insufficient cpu"
+    assert why_pending(["old: Insufficient cpu", "0/1 nodes are available: 1 node(s) had untolerated taint(s)."]) == "untolerated taint"
+
+def test_unknown():
+    assert why_pending(["something else"]) == "other"
+</script>
+<details class="hint"><summary>Hint</summary><p>Check the name first, then the silence, then loop over the phrases in order.</p></details>
+<details class="solution"><summary>Show solution</summary><pre><code class="language-python">def why_pending(pod_events, scheduler_name="default-scheduler"):
+    if scheduler_name != "default-scheduler":
+        return "wrong scheduler name"
+    if not pod_events:
+        return "scheduler not running"
+    for phrase in ("Insufficient cpu", "Insufficient memory", "untolerated taint", "node affinity"):
+        if phrase in pod_events[-1]:
+            return phrase
+    return "other"</code></pre></details>
+</div>
+  </section>
+
+  <section class="lesson-section" id="mini-project">
+    <h2>Lab: write a scheduler</h2>
+<div class="project-box">
+<div class="widget-head"><span class="w-kind">Lab i06-lab1</span><span class="w-title">Write a scheduler</span></div>
+<div class="widget-body">
+<p>Write the filter, score, and choose steps of <code>tiny-scheduler</code>. A runner that watches for Pods and sends the bindings is provided, so your decisions place real Pods next to the default scheduler.</p>
+<pre data-label="Mac"><code class="language-bash">pixi run start i06-lab1
+pixi run grade i06-lab1
+pixi run grade-live i06-lab1</code></pre>
+<ul class="checklist" data-id="i06-lab1">
+<li>Respects cordons, taints, node selectors, and requests</li>
+<li>Prefers the emptier node, and breaks ties predictably</li>
+<li>Returns nothing, instead of guessing, when no node fits</li>
+<li>The Pod called <code>other</code> from this module finds a home</li>
+<li><code>pixi run grade i06-lab1</code> passes</li>
+</ul>
+<p><strong>Stretch:</strong> add a score that spreads Pods with the same <code>app</code> label.</p>
+</div>
+</div>
+  </section>
+
+  <section class="lesson-section" id="quiz">
+    <h2>Quiz</h2>
+<div class="quiz" data-id="i06-quiz">
+<script type="application/json">
+{"title": "The scheduler quiz", "passScore": 0.7, "questions": [
+  {"type": "single", "prompt": "What does the scheduler actually write?", "options": ["A container", "A binding that sets the Pod's node", "A file on the node", "An EndpointSlice"], "answer": 1, "explanation": "<p>Everything after that is the kubelet's work.</p>"},
+  {"type": "single", "prompt": "What does it compare with a node's allocatable CPU?", "options": ["Current CPU usage", "The sum of CPU limits", "The sum of CPU requests", "The number of Pods"], "answer": 2, "explanation": "<p>Real usage plays no part in the filter.</p>"},
+  {"type": "single", "prompt": "A Pod is Pending with the event \"1 Insufficient cpu\". Is the scheduler broken?", "options": ["Yes", "No: it looked, and no node fits", "Only if there are two events", "The kubelet is broken"], "answer": 1, "explanation": "<p>An event proves that the scheduler is working.</p>"},
+  {"type": "single", "prompt": "You uncordon a node after maintenance. What happens to running Pods elsewhere?", "options": ["They move back", "Nothing", "Half of them move", "They restart"], "answer": 1, "explanation": "<p>The scheduler only places Pods that have no node.</p>"},
+  {"type": "single", "prompt": "A Pod with <code>nodeName</code> set asks for more CPU than the node has. What happens?", "options": ["It runs anyway", "The kubelet rejects it as <code>OutOfcpu</code>", "The scheduler moves it", "The API server returns 422"], "answer": 1, "explanation": "<p>The kubelet does its own admission check.</p>"},
+  {"type": "multi", "prompt": "Which evict Pods that are already running?", "options": ["<code>cordon</code>", "A <code>NoExecute</code> taint", "A <code>NoSchedule</code> taint", "<code>drain</code>"], "answer": [1, 3], "explanation": "<p>Cordon and <code>NoSchedule</code> only affect new placement.</p>"},
+  {"type": "single", "prompt": "Can two schedulers run in one cluster?", "options": ["No", "Yes: each handles the Pods that name it", "Only on different nodes", "Only in different namespaces"], "answer": 1, "explanation": "<p>They choose Pods by <code>spec.schedulerName</code>.</p>"},
+  {"type": "text", "prompt": "Which Pod field skips the scheduler completely?", "answer": ["nodeName", "spec.nodeName"], "explanation": "<p>The Pod is created already assigned.</p>"}
+]}
+</script>
+</div>
+  </section>
+
+  <section class="lesson-section" id="recap">
+    <h2>Recap</h2>
+<ul>
+<li>Filter out the impossible, score the rest, bind once.</li>
+<li>It counts requests, never usage.</li>
+<li>Events mean that it looked. Silence means that nobody did.</li>
+<li>It never moves a running Pod.</li>
+<li>The kubelet has the final say.</li>
+</ul>
+<div class="flashcards" data-title="The scheduler">
+<script type="application/json">
+[
+ {
+  "front": "Binding",
+  "back": "The API call that gives a Pod its node."
+ },
+ {
+  "front": "Filter and score",
+  "back": "Which nodes are possible, and which is best."
+ },
+ {
+  "front": "Allocatable",
+  "back": "What Pods may use on a node, after system reservations."
+ },
+ {
+  "front": "Taint and toleration",
+  "back": "A node pushes Pods away, and a Pod says it can cope."
+ },
+ {
+  "front": "NoExecute",
+  "back": "Also evicts running Pods that don't tolerate it."
+ },
+ {
+  "front": "OutOfcpu",
+  "back": "The kubelet refused a Pod that was forced onto a full node."
+ },
+ {
+  "front": "<code>schedulerName</code>",
+  "back": "Which scheduler should handle this Pod."
+ },
+ {
+  "front": "Does it rebalance?",
+  "back": "No. Only new Pods are placed."
+ }
+]
+</script>
+</div>
+<h3>Going further</h3>
+<ul>
+<li><a href="https://kubernetes.io/docs/concepts/scheduling-eviction/kube-scheduler/">Kubernetes: Scheduler</a></li>
+<li><a href="https://kubernetes.io/docs/concepts/scheduling-eviction/scheduling-framework/">Kubernetes: Scheduling framework</a></li>
+<li><a href="https://kubernetes.io/docs/concepts/scheduling-eviction/taint-and-toleration/">Kubernetes: Taints and tolerations</a></li>
+<li>Next: <a href="i07-the-kubelet.html">I07 The Kubelet</a></li>
+</ul>
+  </section>
+</main>
+</body>
+</html>

@@ -15,9 +15,9 @@ and checks your work in labs. It never hands you the answers.
 - **Stage 1 · Foundations:** an orientation module (your Mac lab: Colima, kind, Docker vs containerd) and three
   modules: how Kubernetes thinks, Pods, and Deployments and workloads. Each has runnable cells, graded exercises, a
   quiz, flashcards, and labs. Published as static HTML in [`docs/`](docs/).
-- **Cluster Internals · Novice:** a separate track that goes underneath the YAML, with its own Colima profile and
-  cluster. Set up a clean lab, find and switch off every component, and build a container by hand. Intermediate,
-  Advanced, and Pro levels are on the [roadmap](docs/reference/roadmap.html).
+- **Cluster Internals · novice to pro:** a separate twelve-module track that goes underneath the YAML, with its own
+  Colima profile and cluster. Build a container by hand, restore etcd, write a controller and a scheduler, wire up a
+  Pod network, lose quorum, and finish with ten broken clusters to diagnose from symptoms alone.
 - **Stages 2–4 and the capstone** (networking, Helm, autoscaling, security, observability, GitOps with Argo CD, and a
   GitOps-run notes platform) are next on the [roadmap](docs/reference/roadmap.html).
 - **kubelab** ([`src/kubelab/`](src/kubelab/)): a small library that loads manifests, parses resource quantities,

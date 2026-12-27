@@ -1,0 +1,3 @@
+# TODO: a static Pod called doctor-visit (see the README).
+apiVersion: v1
+kind: Pod

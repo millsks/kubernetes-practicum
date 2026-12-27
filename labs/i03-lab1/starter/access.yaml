@@ -1,0 +1,6 @@
+# TODO: a ServiceAccount, a Role, and a RoleBinding in the namespace team-a (see the README).
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: viewer
+  namespace: team-a

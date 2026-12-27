@@ -1,0 +1,350 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>I04 · etcd: The Cluster's Memory · Kubernetes Practicum</title>
+<link rel="stylesheet" href="../assets/css/course.css">
+<script src="../assets/js/curriculum.js"></script>
+<script src="../assets/js/kubelab-src.js"></script>
+<script src="../assets/js/viz.js" defer></script>
+<script src="../assets/js/viz-k8s.js" defer></script>
+<script src="../assets/js/course.js" defer></script>
+</head>
+<body data-root="../" data-module="i04">
+<main class="lesson">
+  <header class="lesson-hero">
+    <p class="eyebrow">Cluster Internals · Level 2 Intermediate · I04</p>
+    <h1>etcd: The Cluster's Memory</h1>
+    <p class="lede">Everything Kubernetes knows is in one small database. In this module you open it up, watch it change, and then do what every cluster operator should have practised at least once: lose data, and bring it back.</p>
+    <div class="lesson-meta"><span>⏱ ~3 hours</span><span>Prerequisites: <a href="i03-the-api-server.html">I03 The API Server</a></span></div>
+    <ul class="objectives">
+      <li>Find any object in etcd by its key</li>
+      <li>Connect an object's <code>resourceVersion</code> to etcd's revision</li>
+      <li>Explain why Secrets need more than base64</li>
+      <li>Take a snapshot, check it, and restore a cluster from it</li>
+      <li>Say what a restore does and doesn't bring back</li>
+    </ul>
+  </header>
+
+  <section class="lesson-section" id="open">
+    <h2>Open the database</h2>
+<aside class="callout note" data-title="Before you start"><p>Load your settings with <code>source work/i00-lab1/internals.env</code> in every Mac terminal, and check that <code>kubectl get nodes</code> shows both nodes <code>Ready</code>. Blocks are labelled with where they run.</p></aside>
+<p>etcd stores <strong>keys and values</strong>, sorted by key, like a dictionary. Its tools are inside the etcd container, whose image has no shell. But you know from I02 that a container is a process, and the node can see its files through <code>/proc</code>. Copy the tools out:</p>
+<pre data-label="Control plane"><code class="language-bash">ETCD=$(pgrep -x etcd)
+cp /proc/$ETCD/root/usr/local/bin/etcdctl /proc/$ETCD/root/usr/local/bin/etcdutl /usr/local/bin/</code></pre>
+<p><code>pgrep -x</code> prints the ID of the process with exactly that name, and <code>/proc/PID/root</code> is that process's root filesystem. <code>etcdctl</code> talks to a running server, and <code>etcdutl</code> works on files.</p>
+<p>etcd only answers clients with a certificate from its own CA. Save the connection settings once:</p>
+<pre data-label="Control plane"><code class="language-bash">cat &gt; /root/etcd.env &lt;&lt;'EOF'
+export ETCDCTL_ENDPOINTS=https://127.0.0.1:2379
+export ETCDCTL_CACERT=/etc/kubernetes/pki/etcd/ca.crt
+export ETCDCTL_CERT=/etc/kubernetes/pki/etcd/server.crt
+export ETCDCTL_KEY=/etc/kubernetes/pki/etcd/server.key
+EOF
+source /root/etcd.env
+etcdctl endpoint status -w table</code></pre>
+<p>Run <code>source /root/etcd.env</code> again whenever you open a new shell on this node. The table shows the database size and which member is the leader. <code>-w</code> chooses the output format.</p>
+  </section>
+
+  <section class="lesson-section" id="keys">
+    <h2>Read the keys</h2>
+<pre data-label="Mac"><code class="language-bash">kubectl create deployment web --image=nginx:1.27-alpine --replicas=2</code></pre>
+<pre data-label="Control plane"><code class="language-bash">etcdctl get / --prefix --keys-only | grep default
+etcdctl get / --prefix --keys-only | grep . | cut -d/ -f3 | sort | uniq -c | sort -rn</code></pre>
+<p><code>--prefix</code> matches every key that starts with <code>/</code>. The second line counts keys by type. The key pattern is <code>/registry/TYPE/NAMESPACE/NAME</code>:</p>
+<pre><code class="language-text">/registry/deployments/default/web
+/registry/replicasets/default/web-7c6cdd646
+/registry/pods/default/web-7c6cdd646-kvnv2
+/registry/leases/kube-system/kube-scheduler</code></pre>
+<p>A namespace isn't a container that holds objects. It's a <strong>part of the key</strong>, and listing a namespace means reading every key with that prefix. A few types have unusual names: Services are under <code>services/specs</code>, and Nodes under <code>minions</code>, their name from the early days.</p>
+<p>Look at a value:</p>
+<pre data-label="Control plane"><code class="language-bash">etcdctl get /registry/deployments/default/web --print-value-only | head -c 200 | od -c | head</code></pre>
+<p><code>od -c</code> prints raw bytes safely. The value starts with <code>k8s</code>, and the rest is <strong>protobuf</strong>, a compact binary format. JSON and YAML exist only between you and the API server.</p>
+  </section>
+
+  <section class="lesson-section" id="revisions">
+    <h2>One counter for everything</h2>
+<p>etcd numbers every write in the whole database with one ever-growing <strong>revision</strong>. Compare it with Kubernetes:</p>
+<pre data-label="Mac"><code class="language-bash">kubectl get deployment web -o jsonpath='{.metadata.resourceVersion}'</code></pre>
+<pre data-label="Control plane"><code class="language-bash">etcdctl get /registry/deployments/default/web -w json | jq '.kvs[0] | {create_revision, mod_revision, version}'</code></pre>
+<p>The <code>resourceVersion</code> <strong>is</strong> the <code>mod_revision</code>: the number of the last write to that key. That's how the API server spotted your stale copy in I03. Now watch writes arrive. Leave this running:</p>
+<pre data-label="Control plane"><code class="language-bash">etcdctl watch /registry/deployments/default/web -w json | jq --unbuffered -c '.Events[].kv.mod_revision'</code></pre>
+<pre data-label="Mac"><code class="language-bash">kubectl scale deployment web --replicas=4</code></pre>
+<p>One scale command gives several revisions: your change to <code>spec</code>, then the controller's updates to <code>status</code>. Press Ctrl-C to stop. This watch is the root of everything. The API server watches etcd, and everyone else watches the API server.</p>
+<p>etcd keeps old revisions so that watchers can catch up. The API server asks it to <strong>compact</strong> them, by default every five minutes, or the database would grow forever.</p>
+  </section>
+
+  <section class="lesson-section" id="secrets">
+    <h2>Secrets are not secret here</h2>
+<pre data-label="Mac"><code class="language-bash">kubectl create secret generic db --from-literal=password=hunter2</code></pre>
+<pre data-label="Control plane"><code class="language-bash">etcdctl get /registry/secrets/default/db --print-value-only | grep -a -o hunter2</code></pre>
+<p><code>grep -a</code> treats binary data as text. There's your password, in plain sight. Anyone who can read etcd, its disk, or a <strong>backup of it</strong> can read every Secret. Kubernetes can encrypt chosen types before storing them (<em>encryption at rest</em>), but you have to turn that on. Until then, treat an etcd snapshot like a file full of passwords.</p>
+  </section>
+
+  <section class="lesson-section" id="backup">
+    <h2>Take a snapshot</h2>
+<p>Create something to lose, and then take a backup:</p>
+<pre data-label="Mac"><code class="language-bash">kubectl create configmap before --from-literal=saved=yes</code></pre>
+<pre data-label="Control plane"><code class="language-bash">etcdctl snapshot save /root/snap.db
+etcdutl snapshot status /root/snap.db -w table</code></pre>
+<p>The second command reads the file back and prints its revision and number of keys. An unchecked backup is a guess. Now have an accident, and create something new after the backup:</p>
+<pre data-label="Mac"><code class="language-bash">kubectl delete configmap before
+kubectl delete secret db
+kubectl create configmap after --from-literal=saved=no</code></pre>
+<aside class="callout think"><p>After you restore, which of <code>before</code>, <code>db</code>, and <code>after</code> will exist? And what happens to the four nginx Pods that are running right now?</p></aside>
+  </section>
+
+  <section class="lesson-section" id="restore">
+    <h2>Bring it back</h2>
+<p>A restore replaces the whole database, so nothing may use it meanwhile. <strong>Step 1:</strong> stop the control plane, using the trick from I01.</p>
+<pre data-label="Control plane"><code class="language-bash">mkdir -p /root/stopped
+mv /etc/kubernetes/manifests/*.yaml /root/stopped/
+pgrep -a etcd
+pgrep -a kube-apiserver</code></pre>
+<p>Repeat the last two until they print nothing. <strong>Step 2:</strong> move the old data aside, and unpack the snapshot in its place. Never delete the old data until you're sure.</p>
+<pre data-label="Control plane"><code class="language-bash">mv /var/lib/etcd /var/lib/etcd.old
+IP=$(hostname -i | cut -d' ' -f1)
+etcdutl snapshot restore /root/snap.db --data-dir /var/lib/etcd --name internals-control-plane --initial-cluster internals-control-plane=https://$IP:2380 --initial-advertise-peer-urls https://$IP:2380 --bump-revision 1000000000 --mark-compacted</code></pre>
+<div class="scroll"><table>
+<thead><tr><th>Option</th><th>Why it matters</th></tr></thead>
+<tbody>
+<tr><td><code>--data-dir</code></td><td>Where to write the new database</td></tr>
+<tr><td><code>--name</code>, <code>--initial-cluster</code>, <code>--initial-advertise-peer-urls</code></td><td>The new one-member cluster's identity. They match the flags in <code>etcd.yaml</code></td></tr>
+<tr><td><code>--bump-revision</code></td><td>Jumps the counter far ahead. Without it, old revision numbers would be used <em>again</em>, and watchers could miss changes</td></tr>
+<tr><td><code>--mark-compacted</code></td><td>Tells every watcher that its place is gone, so it must read everything afresh</td></tr>
+</tbody>
+</table></div>
+<p><strong>Step 3:</strong> start the control plane again.</p>
+<pre data-label="Control plane"><code class="language-bash">mv /root/stopped/*.yaml /etc/kubernetes/manifests/</code></pre>
+<pre data-label="Mac"><code class="language-bash">kubectl get --raw /readyz
+kubectl get configmap,secret
+kubectl get configmap before -o jsonpath='{.metadata.resourceVersion}'
+kubectl get pods</code></pre>
+<p>Repeat the first command until it says <code>ok</code>. Then check your predictions:</p>
+<ul>
+<li><code>before</code> and <code>db</code> are back, and <code>after</code> has never existed. A restore is a trip to an earlier moment, not a merge.</li>
+<li><code>before</code> still has its old <code>resourceVersion</code>. Change it, and the new number is over a billion.</li>
+<li>Running containers weren't touched, because the kubelets kept them going. The controllers then compare the restored objects with reality and fix any difference.</li>
+</ul>
+<p>Some components keep a copy in memory and can be slow to notice. CoreDNS may give old answers for a minute or more, so restart it rather than wait:</p>
+<pre data-label="Mac"><code class="language-bash">kubectl -n kube-system rollout restart deployment coredns</code></pre>
+<aside class="callout warn"><p>A snapshot holds the cluster's <em>objects</em>. It doesn't hold the data in your volumes, your images, or the certificates in <code>/etc/kubernetes/pki</code>. Back those up separately.</p></aside>
+<p>Once you're happy, clean up:</p>
+<pre data-label="Mac"><code class="language-bash">kubectl delete deployment web
+kubectl delete configmap before
+kubectl delete secret db</code></pre>
+<pre data-label="Control plane"><code class="language-bash">rm -r /var/lib/etcd.old /root/snap.db</code></pre>
+  </section>
+
+  <section class="lesson-section" id="practice">
+    <h2>Practice</h2>
+<div class="exercise" data-id="i04-e1" data-title="Read a key">
+<div class="exercise-prompt"><p>Write <code>parse_key(key)</code> for keys like <code>/registry/pods/default/web-1</code>. Return a dict with <code>type</code>, <code>namespace</code>, and <code>name</code>. Keys with only a type and a name, such as <code>/registry/minions/internals-worker</code>, have <code>namespace</code> set to <code>None</code>.</p></div>
+<textarea class="starter">
+def parse_key(key):
+    ...
+</textarea>
+<script type="text/x-python" class="tests">
+def test_namespaced():
+    assert parse_key("/registry/pods/default/web-1") == {"type": "pods", "namespace": "default", "name": "web-1"}
+
+def test_cluster_wide():
+    assert parse_key("/registry/minions/internals-worker") == {"type": "minions", "namespace": None, "name": "internals-worker"}
+</script>
+<details class="hint"><summary>Hint</summary><p>Split on <code>/</code>. The text before the first slash gives you an empty first item.</p></details>
+<details class="solution"><summary>Show solution</summary><pre><code class="language-python">def parse_key(key):
+    parts = key.split("/")[2:]
+    namespace = parts[1] if len(parts) == 3 else None
+    return {"type": parts[0], "namespace": namespace, "name": parts[-1]}</code></pre></details>
+</div>
+<div class="exercise" data-id="i04-e2" data-title="A tiny etcd">
+<div class="exercise-prompt"><p>Complete the class. <code>put</code> adds one to the shared revision, stores the value, and returns the revision. <code>get</code> returns <code>(value, mod_revision)</code> or <code>None</code>. <code>put_if(key, value, expected)</code> writes only if the key's <code>mod_revision</code> equals <code>expected</code>, using 0 for a key that doesn't exist. It returns the new revision, or <code>None</code> on a conflict.</p></div>
+<textarea class="starter">
+class Store:
+    def __init__(self):
+        self.revision = 0
+        self.data = {}
+
+    def put(self, key, value):
+        ...
+
+    def get(self, key):
+        ...
+
+    def put_if(self, key, value, expected):
+        ...
+</textarea>
+<script type="text/x-python" class="tests">
+def test_one_counter():
+    s = Store()
+    assert s.put("a", 1) == 1
+    assert s.put("b", 1) == 2, "the revision is shared by all keys"
+    assert s.put("a", 2) == 3
+    assert s.get("a") == (2, 3) and s.get("b") == (1, 2)
+    assert s.get("missing") is None
+
+def test_conflict():
+    s = Store()
+    rev = s.put("a", 1)
+    assert s.put_if("a", 2, rev) == 2
+    assert s.put_if("a", 3, rev) is None, "that revision is stale now"
+    assert s.get("a") == (2, 2), "a refused write changes nothing"
+    assert s.revision == 2
+
+def test_create_only():
+    s = Store()
+    assert s.put_if("new", 1, 0) == 1
+    assert s.put_if("new", 2, 0) is None
+</script>
+<details class="hint"><summary>Hint</summary><p>Store <code>(value, revision)</code> tuples. <code>put_if</code> can compare first and then call <code>put</code>.</p></details>
+<details class="solution"><summary>Show solution</summary><pre><code class="language-python">class Store:
+    def __init__(self):
+        self.revision = 0
+        self.data = {}
+
+    def put(self, key, value):
+        self.revision += 1
+        self.data[key] = (value, self.revision)
+        return self.revision
+
+    def get(self, key):
+        return self.data.get(key)
+
+    def put_if(self, key, value, expected):
+        current = self.data.get(key, (None, 0))[1]
+        if current != expected:
+            return None
+        return self.put(key, value)</code></pre></details>
+</div>
+<div class="exercise" data-id="i04-e3" data-title="What will the restore bring back?">
+<div class="exercise-prompt"><p>Write <code>after_restore(events, snapshot_revision)</code>. <code>events</code> is a list of <code>(revision, action, name)</code> in order, where the action is <code>"put"</code> or <code>"delete"</code>. Return the <strong>sorted</strong> names that exist after restoring a snapshot taken at that revision, inclusive.</p></div>
+<textarea class="starter">
+def after_restore(events, snapshot_revision):
+    ...
+</textarea>
+<script type="text/x-python" class="tests">
+EVENTS = [(1, "put", "web"), (2, "put", "before"), (3, "delete", "web"), (4, "delete", "before"), (5, "put", "after")]
+
+def test_the_module():
+    assert after_restore(EVENTS, 2) == ["before", "web"]
+
+def test_later():
+    assert after_restore(EVENTS, 3) == ["before"], "the event at the snapshot's own revision is included"
+
+def test_latest():
+    assert after_restore(EVENTS, 5) == ["after"]
+
+def test_empty():
+    assert after_restore(EVENTS, 0) == []
+</script>
+<details class="hint"><summary>Hint</summary><p>Replay the events up to the snapshot into a set.</p></details>
+<details class="solution"><summary>Show solution</summary><pre><code class="language-python">def after_restore(events, snapshot_revision):
+    names = set()
+    for revision, action, name in events:
+        if revision &gt; snapshot_revision:
+            break
+        if action == "put":
+            names.add(name)
+        else:
+            names.discard(name)
+    return sorted(names)</code></pre></details>
+</div>
+  </section>
+
+  <section class="lesson-section" id="mini-project">
+    <h2>Lab: know your registry</h2>
+<div class="project-box">
+<div class="widget-head"><span class="w-kind">Lab i04-lab1</span><span class="w-title">Know your registry</span></div>
+<div class="widget-body">
+<p>Write a tool that reads etcd's key list and answers operator questions: what takes up space, what changed between two snapshots, and is this backup good enough to rely on?</p>
+<pre data-label="Mac"><code class="language-bash">pixi run start i04-lab1
+pixi run grade i04-lab1
+pixi run grade-live i04-lab1</code></pre>
+<ul class="checklist" data-id="i04-lab1">
+<li><code>parse_key()</code> handles the real key shapes, including API groups in the path</li>
+<li><code>compare()</code> reports what a restore would bring back and what it would lose</li>
+<li><code>backup_ok()</code> refuses old, empty, or stale backups</li>
+<li><code>answers.toml</code> records your own restore</li>
+<li><code>pixi run grade i04-lab1</code> passes</li>
+</ul>
+<p><strong>Stretch:</strong> run your tool on two real key lists, taken before and after a rollout.</p>
+</div>
+</div>
+  </section>
+
+  <section class="lesson-section" id="quiz">
+    <h2>Quiz</h2>
+<div class="quiz" data-id="i04-quiz">
+<script type="application/json">
+{"title": "etcd quiz", "passScore": 0.7, "questions": [
+  {"type": "single", "prompt": "What's the relationship between <code>resourceVersion</code> and etcd?", "options": ["None", "It's the revision of the last write to that object's key", "It counts edits to that object", "It's a timestamp"], "answer": 1, "explanation": "<p>It comes from the shared revision counter, so it jumps by more than one between edits.</p>"},
+  {"type": "single", "prompt": "What does a namespace look like in etcd?", "options": ["A separate database", "A part of the key", "A folder on disk", "A separate etcd member"], "answer": 1, "explanation": "<p>Listing a namespace reads all keys with that prefix.</p>"},
+  {"type": "single", "prompt": "Someone emails you an etcd snapshot. What should worry you?", "options": ["It might be large", "It can contain every Secret in readable form", "It only works on Linux", "Nothing"], "answer": 1, "explanation": "<p>Without encryption at rest, Secrets are stored as they are.</p>"},
+  {"type": "single", "prompt": "You restore yesterday's snapshot. What happens to a Deployment created this morning?", "options": ["It's merged in", "It's gone from the cluster's records", "It's marked as failed", "It moves to another namespace"], "answer": 1, "explanation": "<p>A restore goes back to that moment. Controllers then clean up what no longer has an owner.</p>"},
+  {"type": "single", "prompt": "Why use <code>--bump-revision</code> with a restore?", "options": ["It's faster", "So revision numbers that clients already saw aren't used again", "To upgrade etcd", "To encrypt data"], "answer": 1, "explanation": "<p>Watchers compare revisions. Going backwards could make them miss changes.</p>"},
+  {"type": "multi", "prompt": "Which of these does an etcd snapshot include?", "options": ["Deployments", "The data in a PersistentVolume", "ConfigMaps", "The cluster's CA key"], "answer": [0, 2], "explanation": "<p>It holds API objects only. Volumes and certificates need their own backups.</p>"},
+  {"type": "single", "prompt": "What must be true before you replace the data directory?", "options": ["All Pods are deleted", "etcd and the API server have stopped", "The nodes are cordoned", "The scheduler is running"], "answer": 1, "explanation": "<p>Nothing may write to the database during the swap.</p>"},
+  {"type": "text", "prompt": "Which tool restores a snapshot file: <code>etcdctl</code> or <code>etcdutl</code>?", "answer": ["etcdutl"], "explanation": "<p><code>etcdctl</code> talks to a running server. <code>etcdutl</code> works on files.</p>"}
+]}
+</script>
+</div>
+  </section>
+
+  <section class="lesson-section" id="recap">
+    <h2>Recap</h2>
+<ul>
+<li>Objects live at <code>/registry/TYPE/NAMESPACE/NAME</code>, stored as protobuf.</li>
+<li>One revision counter orders every write. It's where <code>resourceVersion</code> comes from.</li>
+<li>Snapshots contain readable Secrets unless you turn on encryption at rest.</li>
+<li>To restore: stop, swap the data, bump the revision, start, verify.</li>
+<li>A backup you've never restored is only a hope.</li>
+</ul>
+<div class="flashcards" data-title="etcd">
+<script type="application/json">
+[
+ {
+  "front": "Key of a Pod",
+  "back": "<code>/registry/pods/NAMESPACE/NAME</code>"
+ },
+ {
+  "front": "Revision",
+  "back": "One counter for every write in the database."
+ },
+ {
+  "front": "Compaction",
+  "back": "Dropping old revisions so the database doesn't grow forever."
+ },
+ {
+  "front": "Take a snapshot",
+  "back": "<code>etcdctl snapshot save FILE</code>"
+ },
+ {
+  "front": "Check a snapshot",
+  "back": "<code>etcdutl snapshot status FILE -w table</code>"
+ },
+ {
+  "front": "Not in a snapshot",
+  "back": "Volume data, images, certificates."
+ },
+ {
+  "front": "Encryption at rest",
+  "back": "The API server encrypts chosen types before writing them to etcd."
+ },
+ {
+  "front": "<code>/proc/PID/root</code>",
+  "back": "A process's root filesystem, as seen from the node."
+ }
+]
+</script>
+</div>
+<h3>Going further</h3>
+<ul>
+<li><a href="https://kubernetes.io/docs/tasks/administer-cluster/configure-upgrade-etcd/">Kubernetes: Operating etcd clusters</a></li>
+<li><a href="https://etcd.io/docs/latest/op-guide/recovery/">etcd: Disaster recovery</a></li>
+<li><a href="https://kubernetes.io/docs/tasks/administer-cluster/encrypt-data/">Kubernetes: Encrypting data at rest</a></li>
+<li>Next: <a href="i05-controllers.html">I05 Controllers and Watches</a></li>
+</ul>
+  </section>
+</main>
+</body>
+</html>

@@ -1,0 +1,348 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>I08 · Pod Networking and CNI · Kubernetes Practicum</title>
+<link rel="stylesheet" href="../assets/css/course.css">
+<script src="../assets/js/curriculum.js"></script>
+<script src="../assets/js/kubelab-src.js"></script>
+<script src="../assets/js/viz.js" defer></script>
+<script src="../assets/js/viz-k8s.js" defer></script>
+<script src="../assets/js/course.js" defer></script>
+</head>
+<body data-root="../" data-module="i08">
+<main class="lesson">
+  <header class="lesson-hero">
+    <p class="eyebrow">Cluster Internals · Level 3 Advanced · I08</p>
+    <h1>Pod Networking and CNI</h1>
+    <p class="lede">Every Pod can reach every other Pod by IP address, on any node, without translation. Kubernetes only states that rule. Something else has to make it true. In this module you build a Pod's network by hand, and then follow a packet across the cluster.</p>
+    <div class="lesson-meta"><span>⏱ ~3 hours</span><span>Prerequisites: <a href="i07-the-kubelet.html">I07 The Kubelet</a></span></div>
+    <ul class="objectives">
+      <li>State the Pod network rules, and who has to meet them</li>
+      <li>Connect a network namespace to a node with a veth pair</li>
+      <li>Run a CNI plugin yourself and read its answer</li>
+      <li>Trace a packet between Pods on different nodes, hop by hop</li>
+      <li>Tell a missing route from a missing plugin by its symptoms</li>
+    </ul>
+  </header>
+
+  <section class="lesson-section" id="rules">
+    <h2>Three rules and a gap</h2>
+<aside class="callout note" data-title="Before you start"><p>Load your settings with <code>source work/i00-lab1/internals.env</code> in every Mac terminal, and check that <code>kubectl get nodes</code> shows both nodes <code>Ready</code>. Blocks are labelled with where they run.</p></aside>
+<p>Kubernetes demands three things of a network: every Pod gets its own IP address, all Pods can reach each other without address translation (NAT), and programs on a node can reach the Pods on it. It doesn't say how. That job belongs to a <strong>CNI plugin</strong> (Container Network Interface). Your cluster uses a small one called <code>kindnet</code>.</p>
+<p>Set the scene with Pods on both nodes. Lift the control plane's taint so it can host one:</p>
+<pre data-label="Mac"><code class="language-bash">kubectl taint node internals-control-plane node-role.kubernetes.io/control-plane:NoSchedule-
+kubectl create deployment web --image=nginx:1.27-alpine --replicas=2
+kubectl run client --image=busybox:1.36 --overrides='{"spec":{"nodeName":"internals-worker"}}' -- sleep 36000
+kubectl rollout status deployment web
+kubectl wait --for=condition=Ready pod/client --timeout=60s
+kubectl get pods -o wide
+kubectl get nodes -o custom-columns='NAME:.metadata.name,PODS:.spec.podCIDR,NODE:.status.addresses[0].address'</code></pre>
+<p>Check that the <code>web</code> Pods are on different nodes. If not, delete one and look again. Each node owns a slice of the Pod addresses, its <code>podCIDR</code>. <code>10.244.1.0/24</code> means that the first 24 bits, <code>10.244.1</code>, are fixed, which leaves 256 addresses for that node. So a Pod's IP already tells you <strong>which node it's on</strong>.</p>
+  </section>
+
+  <section class="lesson-section" id="veth">
+    <h2>A cable with two ends</h2>
+<p>In I02 you saw that a new network namespace has no way out. The way out is a <strong>veth pair</strong>: a virtual cable with a plug at each end. Put one plug in the namespace and leave the other on the node. Build it:</p>
+<pre data-label="Worker"><code class="language-bash">ip netns add lab
+ip link add veth-node type veth peer name veth-pod
+ip link set veth-pod netns lab
+ip addr add 10.200.0.1/24 dev veth-node
+ip link set veth-node up
+ip netns exec lab ip addr add 10.200.0.2/24 dev veth-pod
+ip netns exec lab ip link set veth-pod up
+ip netns exec lab ip route add default via 10.200.0.1
+ip netns exec lab ip route</code></pre>
+<div class="scroll"><table>
+<thead><tr><th>Command</th><th>What it does</th></tr></thead>
+<tbody>
+<tr><td><code>ip netns add lab</code></td><td>Creates a named network namespace</td></tr>
+<tr><td><code>ip link add A type veth peer name B</code></td><td>Creates the cable, with its two ends</td></tr>
+<tr><td><code>ip link set B netns lab</code></td><td>Moves one end into the namespace</td></tr>
+<tr><td><code>ip addr add</code>, <code>ip link set ... up</code></td><td>Gives an end its address and switches it on</td></tr>
+<tr><td><code>ip route add default via X</code></td><td>Sends everything else to the node's end</td></tr>
+<tr><td><code>ip netns exec lab COMMAND</code></td><td>Runs a command inside the namespace</td></tr>
+</tbody>
+</table></div>
+<p>Now use it. Ask the node for its health, and then a real Pod on this node for its page:</p>
+<pre data-label="Worker"><code class="language-bash">ip netns exec lab curl -s http://10.200.0.1:10256/healthz
+IP=$(crictl inspectp $(crictl pods --label app=web --state ready -q) | jq -r .status.network.ip)
+ip netns exec lab curl -s -m 3 $IP | head -4
+ip netns del lab</code></pre>
+<p>Your handmade namespace talks to a cluster Pod, because the node passes packets between its cables. Deleting the namespace takes the cable with it.</p>
+  </section>
+
+  <section class="lesson-section" id="cni">
+    <h2>What a CNI plugin is</h2>
+<p>A CNI plugin is not a service. It's a <strong>program that containerd runs</strong> each time a Pod starts or stops. It gets settings on standard input and a few environment variables, does what you just did, and prints the result:</p>
+<pre data-label="Worker"><code class="language-bash">cat /etc/cni/net.d/10-kindnet.conflist
+ls /opt/cni/bin
+ip netns add byhand
+cat &gt; /root/byhand.conf &lt;&lt;'EOF'
+{"cniVersion": "1.0.0", "name": "byhand", "type": "ptp",
+ "ipam": {"type": "host-local", "subnet": "10.201.0.0/24", "dataDir": "/tmp/cni-byhand"}}
+EOF
+export CNI_CONTAINERID=byhand CNI_NETNS=/var/run/netns/byhand CNI_IFNAME=eth0 CNI_PATH=/opt/cni/bin
+CNI_COMMAND=ADD /opt/cni/bin/ptp &lt; /root/byhand.conf
+ip netns exec byhand ip -br addr
+ls /tmp/cni-byhand/byhand</code></pre>
+<p>One command made the cable, chose <code>10.201.0.2</code>, set the routes, and answered in JSON. containerd passes that IP to the kubelet, and that's how it ends up in the Pod's status. The <code>ls</code> shows how addresses are tracked: one file per IP in use. Give it back:</p>
+<pre data-label="Worker"><code class="language-bash">CNI_COMMAND=DEL /opt/cni/bin/ptp &lt; /root/byhand.conf
+ls /tmp/cni-byhand/byhand
+ip netns del byhand</code></pre>
+<div class="scroll"><table>
+<thead><tr><th>Piece</th><th>Role</th></tr></thead>
+<tbody>
+<tr><td><code>/etc/cni/net.d</code></td><td>Configuration. containerd uses the first file by name</td></tr>
+<tr><td><code>/opt/cni/bin</code></td><td>The plugin programs</td></tr>
+<tr><td><code>ptp</code></td><td>Makes the veth pair</td></tr>
+<tr><td><code>host-local</code></td><td>Hands out addresses from this node's range</td></tr>
+<tr><td>A DaemonSet (<code>kindnet</code>)</td><td>Writes the configuration and keeps the routes between nodes</td></tr>
+</tbody>
+</table></div>
+  </section>
+
+  <section class="lesson-section" id="packet">
+    <h2>Follow a packet</h2>
+<p>Look at the same path from three places:</p>
+<pre data-label="Mac"><code class="language-bash">kubectl exec client -- ip addr show eth0
+kubectl exec client -- ip route</code></pre>
+<pre data-label="Worker"><code class="language-bash">ip route</code></pre>
+<pre><code class="language-text">default via 172.18.0.1 dev eth0
+10.244.0.0/24 via 172.18.0.2 dev eth0
+10.244.1.16 dev veth91bb0215 scope host
+10.244.1.17 dev veth622789a9 scope host</code></pre>
+<p>That's the whole network. Local Pods have one line each, pointing to their cable. All the other node's Pods share one line: "send <code>10.244.0.0/24</code> to node <code>172.18.0.2</code>". The kernel picks the <strong>most specific</strong> matching route. Check it with a trace, using the address of the <code>web</code> Pod on the control-plane node:</p>
+<pre data-label="Mac"><code class="language-bash">REMOTE=$(kubectl get pods -l app=web --field-selector spec.nodeName=internals-control-plane -o jsonpath='{.items[0].status.podIP}')
+kubectl exec client -- traceroute -n $REMOTE</code></pre>
+<div class="scroll"><table>
+<thead><tr><th>Hop</th><th>Address</th><th>Where</th></tr></thead>
+<tbody>
+<tr><td>1</td><td><code>10.244.1.1</code></td><td>The worker's end of your Pod's cable</td></tr>
+<tr><td>2</td><td>The control-plane node's IP</td><td>Across the network between the nodes</td></tr>
+<tr><td>3</td><td>The Pod</td><td>Through its own cable</td></tr>
+</tbody>
+</table></div>
+<p>This works because both nodes are on one network and can simply route to each other. When they aren't, plugins wrap Pod packets inside node packets. That's an <strong>overlay</strong>, such as VXLAN or Geneve, which OVN-Kubernetes uses. Wrapping needs room, so Pods get a smaller MTU (largest packet size). A wrong MTU has a famous symptom: small requests work, and large ones hang.</p>
+  </section>
+
+  <section class="lesson-section" id="break-it">
+    <h2>Break it, two ways</h2>
+<h3>Experiment 1: lose a route</h3>
+<p><strong>Predict:</strong> which of these pings still work after you remove the route to the other node's Pods?</p>
+<pre data-label="Mac"><code class="language-bash">LOCAL=$(kubectl get pods -l app=web --field-selector spec.nodeName=internals-worker -o jsonpath='{.items[0].status.podIP}')
+docker exec internals-worker ip route del 10.244.0.0/24
+kubectl exec client -- ping -c 1 -W 2 $LOCAL
+kubectl exec client -- ping -c 1 -W 2 $REMOTE</code></pre>
+<p>Same node works, other node fails, and <strong>nothing in kubectl looks wrong</strong>. Both nodes are Ready and all the Pods are Running. Be quick, because within about 15 seconds <code>kindnet</code> notices and puts the route back. It's a control loop too.</p>
+<h3>Experiment 2: lose the plugin</h3>
+<pre data-label="Mac"><code class="language-bash">docker exec internals-worker mv /etc/cni/net.d/10-kindnet.conflist /root/
+kubectl get nodes --watch</code></pre>
+<p>When the worker is <code>NotReady</code>, press Ctrl-C and look closer:</p>
+<pre data-label="Mac"><code class="language-bash">kubectl describe node internals-worker
+kubectl exec client -- ping -c 1 -W 2 $LOCAL
+kubectl run nonet --image=busybox:1.36 --overrides='{"spec":{"nodeName":"internals-worker"}}' -- sleep 3600
+kubectl describe pod nonet</code></pre>
+<p>The condition says <code>cni plugin not initialized</code>. Existing Pods still talk, because their cables are already in place. New ones hang in <code>ContainerCreating</code>. Repair it. containerd might not notice that the file is back, so restart it to be sure:</p>
+<pre data-label="Mac"><code class="language-bash">docker exec internals-worker mv /root/10-kindnet.conflist /etc/cni/net.d/
+docker exec internals-worker systemctl restart containerd
+kubectl wait --for=condition=Ready node/internals-worker --timeout=90s</code></pre>
+<div class="scroll"><table>
+<thead><tr><th>Symptom</th><th>Likely cause</th></tr></thead>
+<tbody>
+<tr><td>Pods reach their own node's Pods but not another node's</td><td>Routes or overlay between nodes</td></tr>
+<tr><td>New Pods stuck in <code>ContainerCreating</code>, old ones fine</td><td>CNI plugin or its configuration</td></tr>
+<tr><td>Small requests work, and large ones hang</td><td>MTU</td></tr>
+<tr><td>Works by IP but not by name</td><td>DNS, in I09</td></tr>
+</tbody>
+</table></div>
+<p>Leave <code>web</code> and <code>client</code> running for the next module, and remove the extra Pod with <code>kubectl delete pod nonet</code>.</p>
+  </section>
+
+  <section class="lesson-section" id="practice">
+    <h2>Practice</h2>
+<div class="exercise" data-id="i08-e1" data-title="Which node has this Pod?">
+<div class="exercise-prompt"><p>Write <code>node_of(ip, nodes)</code>. <code>nodes</code> maps a node name to its <code>podCIDR</code>. Return the name, or <code>None</code>.</p></div>
+<textarea class="starter">
+import ipaddress
+
+def node_of(ip, nodes):
+    ...
+</textarea>
+<script type="text/x-python" class="tests">
+NODES = {"cp": "10.244.0.0/24", "worker": "10.244.1.0/24"}
+
+def test_found():
+    assert node_of("10.244.1.17", NODES) == "worker"
+    assert node_of("10.244.0.9", NODES) == "cp"
+
+def test_missing():
+    assert node_of("10.96.0.10", NODES) is None, "that's a Service address"
+
+def test_not_a_string_prefix():
+    assert node_of("10.244.10.5", {"worker": "10.244.1.0/24"}) is None
+</script>
+<details class="hint"><summary>Hint</summary><p><code>ipaddress.ip_address(ip) in ipaddress.ip_network(cidr)</code></p></details>
+<details class="solution"><summary>Show solution</summary><pre><code class="language-python">import ipaddress
+
+def node_of(ip, nodes):
+    address = ipaddress.ip_address(ip)
+    return next((name for name, cidr in nodes.items() if address in ipaddress.ip_network(cidr)), None)</code></pre></details>
+</div>
+<div class="exercise" data-id="i08-e2" data-title="Most specific route wins">
+<div class="exercise-prompt"><p>Write <code>next_hop(routes, ip)</code>. <code>routes</code> is a list of <code>(cidr, target)</code>. Return the target of the matching route with the longest prefix, or <code>None</code>.</p></div>
+<textarea class="starter">
+import ipaddress
+
+def next_hop(routes, ip):
+    ...
+</textarea>
+<script type="text/x-python" class="tests">
+ROUTES = [("0.0.0.0/0", "gateway"), ("10.244.0.0/16", "tunnel"), ("10.244.0.0/24", "node-1"), ("10.244.1.17/32", "veth6")]
+
+def test_specific():
+    assert next_hop(ROUTES, "10.244.1.17") == "veth6"
+    assert next_hop(ROUTES, "10.244.0.9") == "node-1"
+    assert next_hop(ROUTES, "10.244.7.7") == "tunnel"
+
+def test_default():
+    assert next_hop(ROUTES, "8.8.8.8") == "gateway"
+
+def test_no_route():
+    assert next_hop(ROUTES[2:], "8.8.8.8") is None
+</script>
+<details class="hint"><summary>Hint</summary><p>Collect <code>(prefixlen, target)</code> for each match, and take the largest.</p></details>
+<details class="solution"><summary>Show solution</summary><pre><code class="language-python">import ipaddress
+
+def next_hop(routes, ip):
+    address = ipaddress.ip_address(ip)
+    matches = [(ipaddress.ip_network(cidr).prefixlen, target) for cidr, target in routes if address in ipaddress.ip_network(cidr)]
+    return max(matches)[1] if matches else None</code></pre></details>
+</div>
+<div class="exercise" data-id="i08-e3" data-title="Hand out addresses">
+<div class="exercise-prompt"><p>Write <code>allocate(subnet, used)</code>, a tiny <code>host-local</code>. Return the lowest free address as a string. Skip the network address, the first host address (the gateway), the broadcast address, and anything in <code>used</code>. If none is left, return <code>None</code>.</p></div>
+<textarea class="starter">
+import ipaddress
+
+def allocate(subnet, used):
+    ...
+</textarea>
+<script type="text/x-python" class="tests">
+def test_first():
+    assert allocate("10.201.0.0/24", set()) == "10.201.0.2"
+
+def test_gap():
+    assert allocate("10.201.0.0/24", {"10.201.0.2", "10.201.0.4"}) == "10.201.0.3"
+
+def test_full():
+    assert allocate("10.0.0.0/30", set()) == "10.0.0.2"
+    assert allocate("10.0.0.0/30", {"10.0.0.2"}) is None, "a /30 has room for a gateway and one Pod"
+</script>
+<details class="hint"><summary>Hint</summary><p><code>ip_network(subnet).hosts()</code> already leaves out the network and broadcast addresses.</p></details>
+<details class="solution"><summary>Show solution</summary><pre><code class="language-python">import ipaddress
+
+def allocate(subnet, used):
+    hosts = iter(ipaddress.ip_network(subnet).hosts())
+    next(hosts, None)
+    return next((str(h) for h in hosts if str(h) not in used), None)</code></pre></details>
+</div>
+  </section>
+
+  <section class="lesson-section" id="mini-project">
+    <h2>Lab: map the Pod network</h2>
+<div class="project-box">
+<div class="widget-head"><span class="w-kind">Lab i08-lab1</span><span class="w-title">Map the Pod network</span></div>
+<div class="widget-body">
+<p>Write a tool that reads a node's real routing table and explains the path between any two Pods, or says exactly which piece is missing.</p>
+<pre data-label="Mac"><code class="language-bash">pixi run start i08-lab1
+pixi run grade i08-lab1
+pixi run grade-live i08-lab1</code></pre>
+<ul class="checklist" data-id="i08-lab1">
+<li><code>parse_routes()</code> understands real <code>ip route</code> output</li>
+<li><code>path()</code> lists the hops within a node and between nodes</li>
+<li><code>missing_routes()</code> finds experiment 1's fault from the routes alone</li>
+<li>The live check places every Pod in your cluster on the right node</li>
+<li><code>pixi run grade i08-lab1</code> passes</li>
+</ul>
+<p><strong>Stretch:</strong> have your tool predict the output of <code>traceroute</code>, and compare.</p>
+</div>
+</div>
+  </section>
+
+  <section class="lesson-section" id="quiz">
+    <h2>Quiz</h2>
+<div class="quiz" data-id="i08-quiz">
+<script type="application/json">
+{"title": "Pod networking quiz", "passScore": 0.7, "questions": [
+  {"type": "single", "prompt": "Who gives a Pod its IP address?", "options": ["The scheduler", "The CNI plugin, when the sandbox is created", "CoreDNS", "The API server"], "answer": 1, "explanation": "<p>containerd runs the plugin and passes its answer on.</p>"},
+  {"type": "single", "prompt": "What is a CNI plugin?", "options": ["A Pod that forwards all traffic", "A program that the runtime runs when a Pod starts or stops", "A kernel module", "Part of the kubelet"], "answer": 1, "explanation": "<p>It sets up the network and exits. Many also ship a DaemonSet for routes and policy.</p>"},
+  {"type": "single", "prompt": "What connects a Pod's network namespace to its node?", "options": ["A veth pair", "A Service", "A route in etcd", "The pause container"], "answer": 0, "explanation": "<p>It's a virtual cable with one end on each side.</p>"},
+  {"type": "single", "prompt": "Two routes match a packet: <code>10.244.0.0/16</code> and <code>10.244.1.0/24</code>. Which is used?", "options": ["The first in the list", "The <code>/24</code>, because it's more specific", "The <code>/16</code>, because it's bigger", "Both, in turn"], "answer": 1, "explanation": "<p>The longest prefix wins.</p>"},
+  {"type": "single", "prompt": "Pods can reach Pods on their own node but not on others. Where do you look?", "options": ["CoreDNS", "The routes or overlay between nodes", "The scheduler", "The images"], "answer": 1, "explanation": "<p>The local cables are clearly fine.</p>"},
+  {"type": "single", "prompt": "The CNI configuration disappears from a node. What happens?", "options": ["All Pods lose their network", "Existing Pods keep working, and new ones hang in <code>ContainerCreating</code>", "The node is deleted", "Nothing at all"], "answer": 1, "explanation": "<p>The plugin is only needed when a Pod starts or stops.</p>"},
+  {"type": "single", "prompt": "Small requests between nodes work, but large ones hang. What do you suspect?", "options": ["DNS", "The MTU", "RBAC", "The scheduler"], "answer": 1, "explanation": "<p>Large packets don't fit through the tunnel and are dropped.</p>"},
+  {"type": "text", "prompt": "Which command runs a program inside a named network namespace called <code>lab</code>? Give the first four words.", "answer": ["ip netns exec lab"], "explanation": "<p>For a running Pod, <code>nsenter -t PID -n</code> does the same.</p>"}
+]}
+</script>
+</div>
+  </section>
+
+  <section class="lesson-section" id="recap">
+    <h2>Recap</h2>
+<ul>
+<li>Every Pod has an IP, and any Pod can reach any other without NAT.</li>
+<li>A veth pair joins a Pod to its node.</li>
+<li>A CNI plugin runs once per Pod start and stop.</li>
+<li>Each node owns a podCIDR, and routes or an overlay join them.</li>
+<li>Old Pods fine and new Pods stuck: suspect the plugin. One node fine and another unreachable: suspect the routes.</li>
+</ul>
+<div class="flashcards" data-title="Pod networking">
+<script type="application/json">
+[
+ {
+  "front": "veth pair",
+  "back": "A virtual cable between a Pod and its node."
+ },
+ {
+  "front": "podCIDR",
+  "back": "The slice of Pod addresses that belongs to one node."
+ },
+ {
+  "front": "CNI ADD and DEL",
+  "back": "Connect a Pod, and disconnect it."
+ },
+ {
+  "front": "IPAM",
+  "back": "Address management: who has which IP."
+ },
+ {
+  "front": "Longest prefix match",
+  "back": "The most specific route wins."
+ },
+ {
+  "front": "Overlay",
+  "back": "Pod packets wrapped inside node packets."
+ },
+ {
+  "front": "MTU",
+  "back": "The largest packet size. Overlays need it smaller for Pods."
+ },
+ {
+  "front": "CNI configuration",
+  "back": "<code>/etc/cni/net.d</code>"
+ }
+]
+</script>
+</div>
+<h3>Going further</h3>
+<ul>
+<li><a href="https://kubernetes.io/docs/concepts/cluster-administration/networking/">Kubernetes: Cluster networking</a></li>
+<li><a href="https://www.cni.dev/docs/spec/">CNI specification</a></li>
+<li><a href="https://kubernetes.io/docs/concepts/extend-kubernetes/compute-storage-net/network-plugins/">Kubernetes: Network plugins</a></li>
+<li>Next: <a href="i09-services-and-dns.html">I09 Services and DNS</a></li>
+</ul>
+  </section>
+</main>
+</body>
+</html>

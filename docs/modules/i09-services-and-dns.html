@@ -1,0 +1,332 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>I09 · Services, kube-proxy, and DNS · Kubernetes Practicum</title>
+<link rel="stylesheet" href="../assets/css/course.css">
+<script src="../assets/js/curriculum.js"></script>
+<script src="../assets/js/kubelab-src.js"></script>
+<script src="../assets/js/viz.js" defer></script>
+<script src="../assets/js/viz-k8s.js" defer></script>
+<script src="../assets/js/course.js" defer></script>
+</head>
+<body data-root="../" data-module="i09">
+<main class="lesson">
+  <header class="lesson-hero">
+    <p class="eyebrow">Cluster Internals · Level 3 Advanced · I09</p>
+    <h1>Services, kube-proxy, and DNS</h1>
+    <p class="lede">A Service's IP address doesn't exist. No machine has it, and no process listens on it. Yet connections to it work, on every node. In this module you find out how, and then break each link between a name and a running Pod.</p>
+    <div class="lesson-meta"><span>⏱ ~3 hours</span><span>Prerequisites: <a href="i08-pod-networking.html">I08 Pod Networking</a></span></div>
+    <ul class="objectives">
+      <li>Follow a Service name to a Pod: DNS, ClusterIP, rules, endpoint</li>
+      <li>Read the rules kube-proxy writes, and work out the odds of each Pod</li>
+      <li>Explain what stops, and what doesn't, without kube-proxy</li>
+      <li>Tell a bad selector, a bad port, stale rules, and broken DNS apart</li>
+      <li>Explain what <code>ndots:5</code> does to a lookup</li>
+    </ul>
+  </header>
+
+  <section class="lesson-section" id="chain">
+    <h2>Four links in a chain</h2>
+<aside class="callout note" data-title="Before you start"><p>Load your settings with <code>source work/i00-lab1/internals.env</code> in every Mac terminal, and check that <code>kubectl get nodes</code> shows both nodes <code>Ready</code>. Blocks are labelled with where they run.</p></aside>
+<p>You need the <code>web</code> Deployment and the <code>client</code> Pod from I08. If they're gone, recreate them with the commands at the start of that module. Then give <code>web</code> a Service:</p>
+<pre data-label="Mac"><code class="language-bash">kubectl expose deployment web --port=80
+kubectl get service web
+kubectl get endpointslice -l kubernetes.io/service-name=web
+kubectl exec client -- wget -qO- -T 3 http://web</code></pre>
+<pre class="mermaid">
+flowchart LR
+  N[name: web] -->|1 CoreDNS| C[ClusterIP]
+  C -->|2 kernel rules on this node| P[one Pod IP and port]
+  P -->|3 Pod network, I08| X[container]
+  E[EndpointSlice controller] -.->|4 keeps the list of Pods| C
+</pre>
+<div class="scroll"><table>
+<thead><tr><th>Link</th><th>Kept up to date by</th><th>If it breaks</th></tr></thead>
+<tbody>
+<tr><td>1. Name to ClusterIP</td><td>CoreDNS</td><td><code>bad address</code></td></tr>
+<tr><td>2. ClusterIP to Pod</td><td>kube-proxy</td><td>Timeouts, or old Pods being used</td></tr>
+<tr><td>3. Pod IP to container</td><td>CNI plugin</td><td>Timeouts to one node</td></tr>
+<tr><td>4. Which Pods count</td><td>EndpointSlice controller, from the selector and readiness</td><td><code>Connection refused</code>, with no endpoints</td></tr>
+</tbody>
+</table></div>
+  </section>
+
+  <section class="lesson-section" id="nowhere">
+    <h2>An address that is nowhere</h2>
+<pre data-label="Mac"><code class="language-bash">CIP=$(kubectl get service web -o jsonpath='{.spec.clusterIP}')
+echo $CIP
+docker exec internals-worker ip addr
+kubectl exec client -- ping -c 1 -W 2 $CIP
+kubectl exec client -- wget -qO- -T 3 http://$CIP</code></pre>
+<p>No interface has the address. The ping may well fail while the web request works, because the rules only match the Service's own protocol and port. So <strong>never test a Service with ping</strong>. Here's where the address really lives:</p>
+<pre data-label="Worker"><code class="language-bash">iptables-save -t nat | grep default/web</code></pre>
+<p><code>iptables-save</code> prints the kernel's packet rules, and <code>-t nat</code> picks the ones that rewrite addresses. Shortened and in reading order:</p>
+<pre><code class="language-text">-A KUBE-SERVICES -d 10.96.243.36/32 -p tcp --dport 80 -j KUBE-SVC-LOLE4ISW44XBNF3G
+-A KUBE-SVC-LOLE4ISW44XBNF3G -m statistic --mode random --probability 0.5 -j KUBE-SEP-TJ6TSNADZNRW2MMX
+-A KUBE-SVC-LOLE4ISW44XBNF3G -j KUBE-SEP-VPH3BRXSGEDIL4EN
+-A KUBE-SEP-TJ6TSNADZNRW2MMX -p tcp -j DNAT --to-destination 10.244.0.9:80
+-A KUBE-SEP-VPH3BRXSGEDIL4EN -p tcp -j DNAT --to-destination 10.244.1.17:80</code></pre>
+<p>Read it as a story. A packet for the ClusterIP jumps to the Service's chain (<code>SVC</code>). There, a coin toss picks an endpoint chain (<code>SEP</code>), which <strong>rewrites the destination</strong> to a Pod's address (<code>DNAT</code>). The kernel remembers the choice for the rest of that connection, and undoes it on replies.</p>
+<p>Scale up, and look at the odds again:</p>
+<pre data-label="Mac"><code class="language-bash">kubectl scale deployment web --replicas=4</code></pre>
+<pre data-label="Worker"><code class="language-bash">iptables-save -t nat | grep 'KUBE-SVC' | grep default/web</code></pre>
+<p>You'll see 0.25, 0.333, 0.5, and then no number at all. The rules are tried <em>in order</em>, so each one gives its share of <strong>what's left</strong>: a quarter, then a third of three quarters, and so on. Every Pod ends up with 25%.</p>
+<aside class="callout pro"><p>The choice is made once per <em>connection</em>, not per request. Clients that keep connections open, such as gRPC, can send everything to one Pod. And <code>iptables</code> is one mode of several: kube-proxy also has an <code>nftables</code> mode, and Cilium and OVN-Kubernetes can replace it altogether. The idea is the same.</p></aside>
+  </section>
+
+  <section class="lesson-section" id="proxy">
+    <h2>Break it: fire the rule writer</h2>
+<p>kube-proxy doesn't carry traffic. It only writes rules. <strong>Predict:</strong> what stops first when it's gone? It's a DaemonSet, so ask for a node label that no node has:</p>
+<pre data-label="Mac"><code class="language-bash">kubectl -n kube-system patch daemonset kube-proxy -p '{"spec":{"template":{"spec":{"nodeSelector":{"internals/off":"true"}}}}}'
+kubectl -n kube-system wait --for=delete pod -l k8s-app=kube-proxy --timeout=60s
+kubectl exec client -- wget -qO- -T 3 http://$CIP</code></pre>
+<p>No kube-proxy, and the Service still works. Now change something: replace the Pods.</p>
+<pre data-label="Mac"><code class="language-bash">kubectl delete pod -l app=web
+kubectl rollout status deployment web
+kubectl get endpointslice -l kubernetes.io/service-name=web
+kubectl exec client -- wget -qO- -T 3 http://$CIP</code></pre>
+<pre data-label="Worker"><code class="language-bash">iptables-save -t nat | grep DNAT | grep default/web</code></pre>
+<p>Timeout. The EndpointSlice lists the new Pods, while the kernel's rules still point to dead ones. <strong>Comparing those two lists is how you prove that kube-proxy is behind.</strong> Bring it back:</p>
+<pre data-label="Mac"><code class="language-bash">kubectl -n kube-system patch daemonset kube-proxy --type json -p '[{"op":"remove","path":"/spec/template/spec/nodeSelector/internals~1off"}]'
+kubectl -n kube-system rollout status daemonset kube-proxy
+sleep 5
+kubectl exec client -- wget -qO- -T 3 http://$CIP</code></pre>
+<p>In this kind of patch, <code>~1</code> stands for a slash inside a name. <code>sleep 5</code> gives the new kube-proxy time to write its rules.</p>
+  </section>
+
+  <section class="lesson-section" id="mistakes">
+    <h2>Two everyday mistakes</h2>
+<h3>A typo in the selector</h3>
+<pre data-label="Mac"><code class="language-bash">kubectl patch service web -p '{"spec":{"selector":{"app":"wbe"}}}'
+sleep 3
+kubectl get endpointslice -l kubernetes.io/service-name=web
+kubectl exec client -- wget -qO- -T 3 http://$CIP
+kubectl patch service web -p '{"spec":{"selector":{"app":"web"}}}'</code></pre>
+<p><code>sleep 3</code> gives the change time to reach the kernel. There are no endpoints, and the connection is <em>refused</em> at once. kube-proxy writes a rule that rejects traffic to an empty Service.</p>
+<h3>The wrong target port</h3>
+<pre data-label="Mac"><code class="language-bash">kubectl patch service web --type json -p '[{"op":"replace","path":"/spec/ports/0/targetPort","value":8080}]'
+sleep 3
+kubectl get endpointslice -l kubernetes.io/service-name=web
+kubectl exec client -- wget -qO- -T 3 http://$CIP
+kubectl patch service web --type json -p '[{"op":"replace","path":"/spec/ports/0/targetPort","value":80}]'</code></pre>
+<p>Refused again, but this time the endpoints exist, with port 8080. The packet reached a healthy Pod where nothing listens on that port. Same error, different cause, and the EndpointSlice tells them apart.</p>
+<div class="scroll"><table>
+<thead><tr><th>What the client sees</th><th>EndpointSlice</th><th>Cause</th></tr></thead>
+<tbody>
+<tr><td><code>bad address</code></td><td>Not reached</td><td>DNS</td></tr>
+<tr><td><code>Connection refused</code></td><td>Empty</td><td>Selector, or no Pod is ready</td></tr>
+<tr><td><code>Connection refused</code></td><td>Has Pods</td><td>Wrong port, or the app isn't listening</td></tr>
+<tr><td>Timeout</td><td>Has Pods, and the rules differ</td><td>kube-proxy is behind</td></tr>
+<tr><td>Timeout</td><td>Has Pods, and the rules agree</td><td>Pod network, or a NetworkPolicy</td></tr>
+</tbody>
+</table></div>
+  </section>
+
+  <section class="lesson-section" id="dns">
+    <h2>From name to address</h2>
+<pre data-label="Mac"><code class="language-bash">kubectl exec client -- cat /etc/resolv.conf
+kubectl -n kube-system get service kube-dns</code></pre>
+<pre><code class="language-text">search default.svc.cluster.local svc.cluster.local cluster.local
+nameserver 10.96.0.10
+options ndots:5</code></pre>
+<p>The kubelet writes this file into every Pod. The <code>nameserver</code> is itself a Service, so <strong>DNS depends on kube-proxy</strong>. The other two lines let you type <code>web</code> in place of <code>web.default.svc.cluster.local</code>.</p>
+<p><code>ndots:5</code> means: if a name has fewer than five dots, try the search list <em>first</em>. That's convenient inside the cluster and wasteful outside it. Looking up <code>api.example.com</code> asks for <code>api.example.com.default.svc.cluster.local</code> and two more failures before the real name. A final dot, <code>api.example.com.</code>, skips the search list.</p>
+<h3>Break it</h3>
+<pre data-label="Mac"><code class="language-bash">kubectl -n kube-system scale deployment coredns --replicas=0
+kubectl -n kube-system wait --for=delete pod -l k8s-app=kube-dns --timeout=60s
+kubectl exec client -- wget -qO- -T 3 http://web
+kubectl exec client -- wget -qO- -T 3 http://$CIP
+kubectl -n kube-system scale deployment coredns --replicas=2
+kubectl -n kube-system rollout status deployment coredns</code></pre>
+<p><code>bad address</code> by name, and fine by IP. That one comparison takes DNS off your list, or puts it at the top.</p>
+<aside class="callout note"><p>CoreDNS answers from a copy in memory, kept fresh by a watch. After an API server outage it can take a minute or more to reconnect, and until then it doesn't know about new Services. If only <em>new</em> names fail, that's why. <code>kubectl -n kube-system rollout restart deployment coredns</code> fixes it at once.</p></aside>
+<p>Clean up both modules:</p>
+<pre data-label="Mac"><code class="language-bash">kubectl delete service web
+kubectl delete deployment web
+kubectl delete pod client
+kubectl taint node internals-control-plane node-role.kubernetes.io/control-plane:NoSchedule</code></pre>
+  </section>
+
+  <section class="lesson-section" id="practice">
+    <h2>Practice</h2>
+<div class="exercise" data-id="i09-e1" data-title="The right odds">
+<div class="exercise-prompt"><p>Write <code>probabilities(n)</code> that returns the list of rule probabilities kube-proxy needs for <code>n</code> endpoints, so that each one gets an equal share. Round to 3 places. The last rule always matches, so its probability is <code>1.0</code>.</p></div>
+<textarea class="starter">
+def probabilities(n):
+    ...
+</textarea>
+<script type="text/x-python" class="tests">
+def test_four():
+    assert probabilities(4) == [0.25, 0.333, 0.5, 1.0]
+
+def test_one():
+    assert probabilities(1) == [1.0]
+
+def test_none():
+    assert probabilities(0) == []
+</script>
+<details class="hint"><summary>Hint</summary><p>The first rule takes one share of <code>n</code>, and the next takes one of <code>n - 1</code>.</p></details>
+<details class="solution"><summary>Show solution</summary><pre><code class="language-python">def probabilities(n):
+    return [round(1 / (n - i), 3) for i in range(n)]</code></pre></details>
+</div>
+<div class="exercise" data-id="i09-e2" data-title="What will the resolver try?">
+<div class="exercise-prompt"><p>Write <code>lookups(name, search, ndots=5)</code> that returns the names in the order they're tried. A name that ends in a dot is tried alone, without that dot. With fewer than <code>ndots</code> dots, the search list comes first and the name itself last. Otherwise the name comes first.</p></div>
+<textarea class="starter">
+def lookups(name, search, ndots=5):
+    ...
+</textarea>
+<script type="text/x-python" class="tests">
+SEARCH = ["default.svc.cluster.local", "svc.cluster.local", "cluster.local"]
+
+def test_short():
+    assert lookups("web", SEARCH)[0] == "web.default.svc.cluster.local"
+
+def test_outside():
+    names = lookups("api.example.com", SEARCH)
+    assert names[-1] == "api.example.com" and len(names) == 4, "three wasted lookups"
+
+def test_final_dot():
+    assert lookups("api.example.com.", SEARCH) == ["api.example.com"]
+
+def test_many_dots():
+    assert lookups("a.b.c.d.e.f", SEARCH)[0] == "a.b.c.d.e.f"
+</script>
+<details class="hint"><summary>Hint</summary><p>Deal with the final dot first, then count dots with <code>name.count(".")</code>.</p></details>
+<details class="solution"><summary>Show solution</summary><pre><code class="language-python">def lookups(name, search, ndots=5):
+    if name.endswith("."):
+        return [name[:-1]]
+    searched = [f"{name}.{domain}" for domain in search]
+    return searched + [name] if name.count(".") &lt; ndots else [name] + searched</code></pre></details>
+</div>
+<div class="exercise" data-id="i09-e3" data-title="Which Pods get traffic?">
+<div class="exercise-prompt"><p>Write <code>endpoints(selector, pods)</code>. Return the sorted IPs of the Pods whose labels match every part of the selector, that are <code>ready</code>, and that aren't <code>terminating</code>. An empty selector selects nothing.</p></div>
+<textarea class="starter">
+def endpoints(selector, pods):
+    ...
+</textarea>
+<script type="text/x-python" class="tests">
+def p(ip, app, ready=True, terminating=False):
+    return {"ip": ip, "labels": {"app": app, "v": "1"}, "ready": ready, "terminating": terminating}
+
+PODS = [p("10.0.0.3", "web"), p("10.0.0.2", "web"), p("10.0.0.4", "web", ready=False), p("10.0.0.5", "web", terminating=True), p("10.0.0.6", "db")]
+
+def test_match():
+    assert endpoints({"app": "web"}, PODS) == ["10.0.0.2", "10.0.0.3"]
+
+def test_all_parts():
+    assert endpoints({"app": "web", "v": "2"}, PODS) == []
+
+def test_typo_and_empty():
+    assert endpoints({"app": "wbe"}, PODS) == []
+    assert endpoints({}, PODS) == []
+</script>
+<details class="hint"><summary>Hint</summary><p>Return early for an empty selector, then filter.</p></details>
+<details class="solution"><summary>Show solution</summary><pre><code class="language-python">def endpoints(selector, pods):
+    if not selector:
+        return []
+    return sorted(
+        p["ip"] for p in pods
+        if p["ready"] and not p["terminating"] and all(p["labels"].get(k) == v for k, v in selector.items())
+    )</code></pre></details>
+</div>
+  </section>
+
+  <section class="lesson-section" id="mini-project">
+    <h2>Lab: the Service tracer</h2>
+<div class="project-box">
+<div class="widget-head"><span class="w-kind">Lab i09-lab1</span><span class="w-title">The Service tracer</span></div>
+<div class="widget-body">
+<p>Write a tool that reads the kernel's real rules and shows where a Service sends its traffic, with the true odds for each Pod. Then make it spot stale rules.</p>
+<pre data-label="Mac"><code class="language-bash">pixi run start i09-lab1
+pixi run grade i09-lab1
+pixi run grade-live i09-lab1</code></pre>
+<ul class="checklist" data-id="i09-lab1">
+<li><code>trace()</code> follows ClusterIP to <code>SVC</code> to <code>SEP</code> to Pod</li>
+<li>Works out each Pod's real share of connections</li>
+<li><code>verdict()</code> tells healthy, empty, and stale Services apart</li>
+<li>The live check compares your answer with the cluster's EndpointSlices</li>
+<li><code>pixi run grade i09-lab1</code> passes</li>
+</ul>
+<p><strong>Stretch:</strong> support NodePort Services too.</p>
+</div>
+</div>
+  </section>
+
+  <section class="lesson-section" id="quiz">
+    <h2>Quiz</h2>
+<div class="quiz" data-id="i09-quiz">
+<script type="application/json">
+{"title": "Services and DNS quiz", "passScore": 0.7, "questions": [
+  {"type": "single", "prompt": "Where does a ClusterIP exist?", "options": ["On one node's network card", "In packet rules on every node", "In the Pod", "In CoreDNS only"], "answer": 1, "explanation": "<p>No interface has it. The kernel rewrites packets sent to it.</p>"},
+  {"type": "single", "prompt": "kube-proxy stops. What happens to an existing Service whose Pods don't change?", "options": ["It stops at once", "It keeps working", "It becomes slower", "It loses its IP"], "answer": 1, "explanation": "<p>The rules stay in the kernel.</p>"},
+  {"type": "single", "prompt": "What proves that kube-proxy is behind?", "options": ["The Service has no ClusterIP", "The rules point to different Pod IPs than the EndpointSlice", "CoreDNS is restarting", "The node is <code>NotReady</code>"], "answer": 1, "explanation": "<p>The controller did its part, and the rules weren't updated.</p>"},
+  {"type": "single", "prompt": "A request to a Service is refused, and its EndpointSlice is empty. What do you check?", "options": ["The CNI plugin", "The selector and Pod readiness", "The MTU", "etcd"], "answer": 1, "explanation": "<p>No Pods qualify as endpoints.</p>"},
+  {"type": "single", "prompt": "Four endpoints. What's the probability on the second rule?", "options": ["0.25", "0.333", "0.5", "1.0"], "answer": 1, "explanation": "<p>It takes one of the three shares left after the first rule.</p>"},
+  {"type": "single", "prompt": "It works by ClusterIP but not by name. What's broken?", "options": ["kube-proxy", "DNS", "The Pod", "The Service's selector"], "answer": 1, "explanation": "<p>Everything after the name lookup has just been shown to work.</p>"},
+  {"type": "single", "prompt": "Why isn't ping a good test of a Service?", "options": ["Ping is slow", "The rules match the Service's protocol and port, not ping", "Ping needs root", "Services block it on purpose"], "answer": 1, "explanation": "<p>Use the real protocol, with <code>wget</code>, <code>curl</code>, or <code>nc</code>.</p>"},
+  {"type": "text", "prompt": "Which object lists the Pod addresses behind a Service?", "answer": ["EndpointSlice", "EndpointSlices", "endpoint slice"], "explanation": "<p>The EndpointSlice controller keeps it up to date.</p>"}
+]}
+</script>
+</div>
+  </section>
+
+  <section class="lesson-section" id="recap">
+    <h2>Recap</h2>
+<ul>
+<li>Name → ClusterIP → rule → Pod. Test each link by itself.</li>
+<li>A ClusterIP is a rule, not a place.</li>
+<li>kube-proxy writes rules and carries no traffic.</li>
+<li>Compare the EndpointSlice with the kernel's rules.</li>
+<li>Try by IP to rule DNS in or out.</li>
+</ul>
+<div class="flashcards" data-title="Services and DNS">
+<script type="application/json">
+[
+ {
+  "front": "ClusterIP",
+  "back": "A virtual address that exists only in packet rules."
+ },
+ {
+  "front": "DNAT",
+  "back": "Rewriting a packet's destination."
+ },
+ {
+  "front": "EndpointSlice",
+  "back": "The current list of Pod addresses behind a Service."
+ },
+ {
+  "front": "Refused, no endpoints",
+  "back": "Selector or readiness."
+ },
+ {
+  "front": "Refused, with endpoints",
+  "back": "Wrong target port, or nothing listening."
+ },
+ {
+  "front": "Timeout, rules differ",
+  "back": "kube-proxy is behind."
+ },
+ {
+  "front": "<code>ndots:5</code>",
+  "back": "Names with fewer than 5 dots try the search list first."
+ },
+ {
+  "front": "Full name of a Service",
+  "back": "<code>NAME.NAMESPACE.svc.cluster.local</code>"
+ }
+]
+</script>
+</div>
+<h3>Going further</h3>
+<ul>
+<li><a href="https://kubernetes.io/docs/reference/networking/virtual-ips/">Kubernetes: Virtual IPs and Service proxies</a></li>
+<li><a href="https://kubernetes.io/docs/concepts/services-networking/dns-pod-service/">Kubernetes: DNS for Services and Pods</a></li>
+<li><a href="https://kubernetes.io/docs/tasks/debug/debug-application/debug-service/">Kubernetes: Debug Services</a></li>
+<li>Next: <a href="i10-high-availability.html">I10 High Availability</a>, the first Pro module</li>
+</ul>
+  </section>
+</main>
+</body>
+</html>
